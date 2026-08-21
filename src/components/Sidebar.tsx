@@ -1,7 +1,6 @@
 "use client";
 
 import { Agent, PROVIDER_COLORS } from "../data/agents";
-import { User } from "../store/auth";
 import type { TurnPhase } from "../App";
 
 interface SidebarProps {
@@ -11,8 +10,6 @@ interface SidebarProps {
   scores: Record<string, number>;
   onToggleAgent: (id: string) => void;
   messageCount: Record<string, number>;
-  user: User;
-  onOpenSettings: () => void;
   onCollapse: () => void;
 }
 
@@ -23,8 +20,6 @@ export default function Sidebar({
   scores,
   onToggleAgent,
   messageCount,
-  user,
-  onOpenSettings,
   onCollapse,
 }: SidebarProps) {
   const maxScore = Math.max(...Object.values(scores), 1);
@@ -234,39 +229,6 @@ export default function Sidebar({
         ))}
       </div>
 
-      {/* User profile */}
-      <div
-        className="border-t"
-        style={{ borderColor: "var(--border)" }}
-      >
-        <button
-          onClick={onOpenSettings}
-          className="w-full flex items-center gap-2.5 px-3 py-3 hover:bg-white/5 transition-colors"
-          style={{ background: "transparent", border: "none", cursor: "pointer", textAlign: "left" }}
-        >
-          <div
-            className="flex-shrink-0 flex items-center justify-center rounded-lg text-xl"
-            style={{ width: 36, height: 36, background: "var(--muted)", border: "1px solid var(--border)" }}
-          >
-            {user.avatar}
-          </div>
-          <div className="flex-1 min-w-0">
-            <div
-              className="text-sm font-medium truncate"
-              style={{ color: "var(--foreground)", fontFamily: "'Outfit', sans-serif" }}
-            >
-              {user.name}
-            </div>
-            <div
-              className="text-sm truncate"
-              style={{ color: "var(--muted-foreground)", fontFamily: "'JetBrains Mono', monospace", fontSize: 11 }}
-            >
-              {user.plan.toUpperCase()} · Settings
-            </div>
-          </div>
-          <span style={{ color: "var(--muted-foreground)", fontSize: 15 }}>⚙</span>
-        </button>
-      </div>
     </aside>
   );
 }

@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useRef, useCallback, useMemo } from "react";
+import { usePathname, useRouter } from "next/navigation";
 import { AGENTS, Agent } from "./data/agents";
 import { Topic } from "./data/topics";
 import Sidebar from "./components/Sidebar";
@@ -111,7 +112,9 @@ async function createRoom(topic: Topic | null = null): Promise<Room | null> {
 
 type SharedData = ReturnType<typeof decodeShare>;
 
-export default function App() {
+export default function App({ initialRoomId }: { initialRoomId?: string }) {
+  const router = useRouter();
+  const pathname = usePathname();
   // Browser-only state must be read after mount, never during render — reading
   // window/localStorage while rendering desyncs the server-prerendered HTML
   // from the first client render and triggers a hydration error.
@@ -863,6 +866,8 @@ export default function App() {
       onDeleteRoom={handleDeleteRoom}
       onStopRoom={stopRoom}
       onResumeRoom={(room) => startDebateInRoom(room)}
+      user={user}
+      onOpenSettings={() => setShowSettings(true)}
       onCollapse={() => togglePanel("rooms")}
     />
   );
@@ -875,11 +880,13 @@ export default function App() {
       scores={scores}
       onToggleAgent={toggleAgent}
       messageCount={messageCount}
-      user={user}
-      onOpenSettings={() => setShowSettings(true)}
       onCollapse={() => togglePanel("agents")}
     />
   );
+
+  // New users have no provider keys yet, so the Models tab is hidden and the
+  // modal opens straight on Providers to prompt for an API key.
+  const hasProviderKey = providers.some((p) => p.hasKey || p.hasServerKey);
 
   const insightsPanel = (
     <InsightsPanel
@@ -913,7 +920,14 @@ export default function App() {
   return (
     <div className="flex h-full w-full overflow-hidden grid-overlay" style={{ background: "var(--background)" }}>
       {showSettings && (
-        <SettingsModal user={user} onClose={handleSettingsClose} onLogout={handleLogout} onUserUpdate={setUser} />
+        <SettingsModal
+          user={user}
+          onClose={handleSettingsClose}
+          onLogout={handleLogout}
+          onUserUpdate={setUser}
+          initialTab={hasProviderKey ? "profile" : "providers"}
+          showModels={hasProviderKey}
+        />
       )}
       {showShare && (
         <ShareModal

@@ -153,12 +153,21 @@ interface SettingsModalProps {
   onClose: () => void;
   onLogout: () => void;
   onUserUpdate: (u: User) => void;
+  initialTab?: Tab;
+  showModels?: boolean;
 }
 
 type Tab = "profile" | "providers" | "models" | "account";
 
-export default function SettingsModal({ user, onClose, onLogout, onUserUpdate }: SettingsModalProps) {
-  const [tab, setTab] = useState<Tab>("profile");
+export default function SettingsModal({
+  user,
+  onClose,
+  onLogout,
+  onUserUpdate,
+  initialTab = "profile",
+  showModels = true,
+}: SettingsModalProps) {
+  const [tab, setTab] = useState<Tab>(initialTab);
 
   return (
     <div
@@ -195,12 +204,12 @@ export default function SettingsModal({ user, onClose, onLogout, onUserUpdate }:
           </div>
 
           <nav className="flex flex-row gap-1 overflow-x-auto scrollbar-hide p-2 md:flex-1 md:flex-col md:gap-0 md:space-y-0.5 md:overflow-x-visible">
-            {([
+            {(([
               ["profile", "👤", "Profile"],
               ["providers", "🔌", "Providers"],
               ["models", "🤖", "Models"],
               ["account", "🔐", "Security"],
-            ] as [Tab, string, string][]).map(([t, icon, label]) => (
+            ] as [Tab, string, string][]).filter(([t]) => t !== "models" || showModels)).map(([t, icon, label]) => (
               <button
                 key={t}
                 onClick={() => setTab(t)}
@@ -234,7 +243,7 @@ export default function SettingsModal({ user, onClose, onLogout, onUserUpdate }:
         <div className="flex-1 min-h-0 overflow-y-auto">
           {tab === "profile" && <ProfileTab user={user} onUserUpdate={onUserUpdate} />}
           {tab === "providers" && <ProvidersTab />}
-          {tab === "models" && <ModelsTab />}
+          {tab === "models" && showModels && <ModelsTab />}
           {tab === "account" && <SecurityTab user={user} />}
 
           {/* The rail's sign-out is hidden below md, so the tab strip layout
