@@ -1,0 +1,178 @@
+"use client";
+
+import { useState } from "react";
+import { Agent } from "../data/agents";
+
+export interface Message {
+  id: string;
+  agentId: string;
+  text: string;
+  timestamp: Date;
+  isStreaming?: boolean;
+  reactions: Record<string, number>;
+  isPinned?: boolean;
+  replyTo?: string;
+}
+
+interface MessageBubbleProps {
+  message: Message;
+  agent: Agent;
+  replyToAgent?: Agent;
+  replyToText?: string;
+  onReact: (msgId: string, emoji: string) => void;
+  onPin: (msgId: string) => void;
+}
+
+const REACTION_EMOJIS = ["👍", "🔥", "🤔", "💡", "❌"];
+
+export default function MessageBubble({
+  message,
+  agent,
+  replyToAgent,
+  replyToText,
+  onReact,
+  onPin,
+}: MessageBubbleProps) {
+  const [showReactions, setShowReactions] = useState(false);
+  const timeStr = message.timestamp.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
+  return (
+    <div
+      className="message-in group relative flex gap-3 px-4 py-2 hover:bg-white/[0.01] transition-colors"
+      onMouseEnter={() => setShowReactions(true)}
+      onMouseLeave={() => setShowReactions(false)}
+    >
+      {/* Avatar */}
+      <div
+        className="flex-shrink-0 flex items-center justify-center rounded-xl mt-0.5"
+        style={{
+          width: 40,
+          height: 40,
+          background: `${agent.color}18`,
+          border: `1.5px solid ${agent.color}35`,
+          fontSize: 20,
+        }}
+      >
+        {agent.emoji}
+      </div>
+
+      <div className="flex-1 min-w-0">
+        {/* Header */}
+        <div className="flex items-baseline gap-2 mb-1">
+          <span
+            className="text-base font-semibold"
+            style={{ color: agent.color, fontFamily: "'Outfit', sans-serif" }}
+          >
+            {agent.name}
+          </span>
+          <span
+            className="text-sm px-1.5 py-0.5 rounded"
+            style={{
+              background: `${agent.color}15`,
+              color: agent.color,
+              fontFamily: "'JetBrains Mono', monospace",
+              fontSize: 11,
+              opacity: 0.8,
+            }}
+          >
+            {agent.provider}
+          </span>
+          <span
+            className="text-sm"
+            style={{ color: "var(--muted-foreground)", fontFamily: "'JetBrains Mono', monospace", fontSize: 12 }}
+          >
+            {timeStr}
+          </span>
+          {message.isPinned && (
+            <span className="text-sm" style={{ color: "#f59e0b" }}>
+              📌
+            </span>
+          )}
+        </div>
+
+        {/* Reply context */}
+        {replyToAgent && replyToText && (
+          <div
+            className="rounded px-2 py-1 mb-2 text-sm truncate"
+            style={{
+              background: `${replyToAgent.color}10`,
+              borderLeft: `2px solid ${replyToAgent.color}60`,
+              color: "var(--muted-foreground)",
+            }}
+          >
+            <span style={{ color: replyToAgent.color }}>{replyToAgent.name}: </span>
+            {replyToText.slice(0, 80)}…
+          </div>
+        )}
+
+        {/* Message text */}
+        <p
+          className="text-base leading-relaxed"
+          style={{ color: "var(--card-foreground)", fontFamily: "'Outfit', sans-serif" }}
+        >
+          {message.text}
+          {message.isStreaming && <span className="stream-cursor" style={{ color: agent.color }} />}
+        </p>
+
+        {/* Reactions */}
+        {Object.entries(message.reactions).filter(([, count]) => count > 0).length > 0 && (
+          <div className="flex gap-1 mt-2 flex-wrap">
+            {Object.entries(message.reactions)
+              .filter(([, count]) => count > 0)
+              .map(([emoji, count]) => (
+                <button
+                  key={emoji}
+                  onClick={() => onReact(message.id, emoji)}
+                  className="flex items-center gap-1 rounded-full px-2 py-0.5 text-sm transition-all"
+                  style={{
+                    background: "var(--muted)",
+                    border: "1px solid var(--border)",
+                    color: "var(--foreground)",
+                    cursor: "pointer",
+                  }}
+                >
+                  {emoji} <span style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 12 }}>{count}</span>
+                </button>
+              ))}
+          </div>
+        )}
+      </div>
+
+      {/* Action toolbar */}
+      {showReactions && !message.isStreaming && (
+        <div
+          className="absolute right-4 top-2 flex items-center gap-1 rounded-lg px-2 py-1"
+          style={{
+            background: "var(--card)",
+            border: "1px solid var(--border)",
+            zIndex: 10,
+          }}
+        >
+          {REACTION_EMOJIS.map((emoji) => (
+            <button
+              key={emoji}
+              onClick={() => onReact(message.id, emoji)}
+              className="rounded px-1 py-0.5 text-base hover:bg-white/10 transition-colors"
+              style={{ cursor: "pointer", background: "transparent", border: "none" }}
+            >
+              {emoji}
+            </button>
+          ))}
+          <div style={{ width: 1, height: 16, background: "var(--border)", margin: "0 2px" }} />
+          <button
+            onClick={() => onPin(message.id)}
+            className="rounded px-1 py-0.5 text-sm hover:bg-white/10 transition-colors"
+            style={{
+              cursor: "pointer",
+              background: "transparent",
+              border: "none",
+              color: message.isPinned ? "#f59e0b" : "var(--muted-foreground)",
+            }}
+          >
+            📌
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
