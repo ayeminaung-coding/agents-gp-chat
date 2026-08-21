@@ -162,19 +162,20 @@ export default function SettingsModal({ user, onClose, onLogout, onUserUpdate }:
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center p-0 sm:p-4"
       style={{ background: "rgba(0,0,0,0.8)", backdropFilter: "blur(8px)" }}
       onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
     >
       <div
-        className="w-full flex overflow-hidden rounded-2xl"
+        // Column below md so the nav can sit on top as a tab strip; the row
+        // layout returns as soon as there is width for a 200px rail.
+        className="w-full h-full flex flex-col overflow-hidden rounded-none sm:h-[min(86vh,780px)] sm:rounded-2xl md:flex-row"
         style={{
           // Providers and Models both lay out a key field, a base URL, a model
           // picker and a test button on one row. At the old 780px those rows
           // wrapped into an unreadable stack, so the shell is sized to the
           // widest tab and then capped against the viewport.
           maxWidth: 1120,
-          height: "min(86vh, 780px)",
           position: "relative",
           background: "var(--card)",
           border: "1px solid var(--border)",
@@ -182,15 +183,18 @@ export default function SettingsModal({ user, onClose, onLogout, onUserUpdate }:
         }}
       >
         {/* Left nav */}
-        <div className="flex flex-col border-r" style={{ width: 200, minWidth: 200, background: "var(--muted)", borderColor: "var(--border)" }}>
-          <div className="p-4 border-b" style={{ borderColor: "var(--border)" }}>
+        <div
+          className="flex w-full flex-shrink-0 flex-col border-b md:w-[200px] md:min-w-[200px] md:border-b-0 md:border-r"
+          style={{ background: "var(--muted)", borderColor: "var(--border)" }}
+        >
+          <div className="p-4 pr-12 border-b md:pr-4" style={{ borderColor: "var(--border)" }}>
             <div className="text-base font-semibold" style={{ fontFamily: "'Outfit', sans-serif", color: "var(--foreground)" }}>Settings</div>
             <div className="text-sm mt-0.5" style={{ color: "var(--muted-foreground)", fontFamily: "'JetBrains Mono', monospace", fontSize: 11 }}>
               Manage your account
             </div>
           </div>
 
-          <nav className="flex-1 p-2 space-y-0.5">
+          <nav className="flex flex-row gap-1 overflow-x-auto scrollbar-hide p-2 md:flex-1 md:flex-col md:gap-0 md:space-y-0.5 md:overflow-x-visible">
             {([
               ["profile", "👤", "Profile"],
               ["providers", "🔌", "Providers"],
@@ -200,7 +204,7 @@ export default function SettingsModal({ user, onClose, onLogout, onUserUpdate }:
               <button
                 key={t}
                 onClick={() => setTab(t)}
-                className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-base text-left transition-all"
+                className="flex flex-shrink-0 items-center gap-2.5 whitespace-nowrap px-3 py-2.5 rounded-lg text-base text-left transition-all md:w-full"
                 style={{
                   background: tab === t ? "var(--card)" : "transparent",
                   color: tab === t ? "var(--foreground)" : "var(--muted-foreground)",
@@ -215,7 +219,7 @@ export default function SettingsModal({ user, onClose, onLogout, onUserUpdate }:
             ))}
           </nav>
 
-          <div className="p-3 border-t" style={{ borderColor: "var(--border)" }}>
+          <div className="hidden p-3 border-t md:block" style={{ borderColor: "var(--border)" }}>
             <button
               onClick={() => { onLogout(); onClose(); }}
               className="w-full rounded-lg py-2 text-sm font-medium transition-all hover:opacity-80"
@@ -227,11 +231,23 @@ export default function SettingsModal({ user, onClose, onLogout, onUserUpdate }:
         </div>
 
         {/* Right content */}
-        <div className="flex-1 overflow-y-auto">
+        <div className="flex-1 min-h-0 overflow-y-auto">
           {tab === "profile" && <ProfileTab user={user} onUserUpdate={onUserUpdate} />}
           {tab === "providers" && <ProvidersTab />}
           {tab === "models" && <ModelsTab />}
           {tab === "account" && <SecurityTab user={user} />}
+
+          {/* The rail's sign-out is hidden below md, so the tab strip layout
+              needs its own. */}
+          <div className="px-4 pb-6 sm:px-6 md:hidden">
+            <button
+              onClick={() => { onLogout(); onClose(); }}
+              className="w-full rounded-lg py-2.5 text-sm font-medium transition-all hover:opacity-80"
+              style={{ background: "#f43f5e18", color: "#f43f5e", border: "1px solid #f43f5e30", cursor: "pointer", fontFamily: "'Outfit', sans-serif" }}
+            >
+              Sign Out
+            </button>
+          </div>
         </div>
 
         {/* Close button */}
@@ -267,7 +283,7 @@ function ProfileTab({ user, onUserUpdate }: { user: User; onUserUpdate: (u: User
   }
 
   return (
-    <div className="p-6">
+    <div className="p-4 sm:p-6">
       <h2 className="text-lg font-bold mb-5" style={{ fontFamily: "'Fraunces', serif", color: "var(--foreground)" }}>
         Profile
       </h2>
@@ -434,7 +450,7 @@ function ProvidersTab() {
   }
 
   return (
-    <div className="p-6">
+    <div className="p-4 sm:p-6">
       <div className="flex items-center justify-between mb-2 pr-10">
         <h2 className="text-lg font-bold" style={{ fontFamily: "'Fraunces', serif", color: "var(--foreground)" }}>API Providers</h2>
         <button
@@ -468,8 +484,8 @@ function ProvidersTab() {
               style={{ border: `1px solid ${p.isEnabled ? p.color + "40" : "var(--border)"}`, background: "var(--muted)" }}
             >
               {/* Header */}
-              <div className="flex items-center gap-3 px-4 py-3">
-                <span style={{ fontSize: 20 }}>{p.icon}</span>
+              <div className="flex items-center gap-2 px-3 py-3 sm:gap-3 sm:px-4">
+                <span className="flex-shrink-0" style={{ fontSize: 20 }}>{p.icon}</span>
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center gap-2 flex-wrap">
                     <span className="text-base font-semibold" style={{ color: "var(--foreground)", fontFamily: "'Outfit', sans-serif" }}>{p.name}</span>
@@ -490,7 +506,7 @@ function ProvidersTab() {
                   </div>
                   <div className="text-sm mt-0.5 truncate" style={{ color: "var(--muted-foreground)", fontFamily: "'JetBrains Mono', monospace", fontSize: 12 }}>{p.baseUrl}</div>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-shrink-0 items-center gap-2">
                   <Toggle value={p.isEnabled} onChange={() => toggleEnabled(p)} color={p.color} />
                   <button
                     onClick={() => setEditId(isEditing ? null : p.id)}
@@ -507,14 +523,14 @@ function ProvidersTab() {
                 <div className="px-4 pb-4 space-y-3 border-t pt-3" style={{ borderColor: "var(--border)" }}>
                   <div>
                     <label className="text-sm block mb-1" style={{ color: "var(--muted-foreground)", fontFamily: "'Outfit', sans-serif" }}>API Key</label>
-                    <div className="flex gap-2">
+                    <div className="flex flex-wrap gap-2">
                       <input
                         type="password"
                         autoComplete="off"
                         value={keyDrafts[p.id] ?? ""}
                         onChange={(e) => setKeyDrafts((d) => ({ ...d, [p.id]: e.target.value }))}
                         placeholder={p.hasKey ? `Stored — ${maskKey(p.lastFour)}` : "sk-..."}
-                        className="flex-1 rounded-lg px-3 py-2 outline-none"
+                        className="flex-1 min-w-[12rem] rounded-lg px-3 py-2 outline-none"
                         style={{ background: "var(--background)", border: "1px solid var(--border)", color: "var(--foreground)", fontFamily: "'JetBrains Mono', monospace", fontSize: 13 }}
                       />
                       <button
@@ -603,7 +619,7 @@ function AddProviderForm({
   return (
     <div className="rounded-xl p-4 mb-4 space-y-3" style={{ background: "var(--muted)", border: "1px solid var(--border)" }}>
       <div className="text-base font-semibold" style={{ fontFamily: "'Outfit', sans-serif", color: "var(--foreground)" }}>New Provider</div>
-      <div className="grid grid-cols-2 gap-3">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div>
           <label className="text-sm block mb-1" style={{ color: "var(--muted-foreground)", fontFamily: "'Outfit', sans-serif" }}>Name</label>
           <input value={name} onChange={(e) => setName(e.target.value)} placeholder="My Provider" className="w-full rounded-lg px-3 py-2 text-base outline-none" style={{ background: "var(--background)", border: "1px solid var(--border)", color: "var(--foreground)", fontFamily: "'Outfit', sans-serif" }} />
@@ -910,7 +926,7 @@ function ModelsTab() {
   }
 
   return (
-    <div className="p-6">
+    <div className="p-4 sm:p-6">
       <h2 className="text-lg font-bold mb-2" style={{ fontFamily: "'Fraunces', serif", color: "var(--foreground)" }}>Models</h2>
       <p className="text-sm mb-5" style={{ color: "var(--muted-foreground)", fontFamily: "'Outfit', sans-serif" }}>
         Choose the provider and model behind each debater. Models tagged{" "}
@@ -1118,7 +1134,7 @@ function SecurityTab({ user }: { user: User }) {
   }
 
   return (
-    <div className="p-6">
+    <div className="p-4 sm:p-6">
       <h2 className="text-lg font-bold mb-2" style={{ fontFamily: "'Fraunces', serif", color: "var(--foreground)" }}>Security</h2>
       <div className="mb-6 rounded-xl p-4" style={{ background: "var(--muted)", border: "1px solid var(--border)" }}>
         <div className="text-sm mb-1" style={{ color: "var(--muted-foreground)", fontFamily: "'JetBrains Mono', monospace", fontSize: 12 }}>SIGNED IN AS</div>

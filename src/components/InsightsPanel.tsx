@@ -40,10 +40,9 @@ export default function InsightsPanel({
 
   return (
     <aside
-      className="flex flex-col border-l overflow-y-auto"
+      // Fills its drawer below lg; pins to its docked width from lg up.
+      className="flex w-full flex-col border-l overflow-y-auto lg:w-[272px] lg:min-w-[272px] lg:flex-shrink-0"
       style={{
-        width: 272,
-        minWidth: 272,
         background: "var(--card)",
         borderColor: "var(--border)",
       }}

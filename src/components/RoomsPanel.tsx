@@ -31,8 +31,9 @@ export default function RoomsPanel({
 
   return (
     <aside
-      className="flex flex-col border-r overflow-hidden"
-      style={{ width: 220, minWidth: 220, background: "var(--background)", borderColor: "var(--border)" }}
+      // Fills its drawer below lg; pins to its docked width from lg up.
+      className="flex w-full flex-col border-r overflow-hidden lg:w-[220px] lg:min-w-[220px] lg:flex-shrink-0"
+      style={{ background: "var(--background)", borderColor: "var(--border)" }}
     >
       {/* Header */}
       <div className="flex items-center gap-2 px-3 py-4 border-b" style={{ borderColor: "var(--border)" }}>

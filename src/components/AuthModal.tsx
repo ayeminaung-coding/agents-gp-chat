@@ -44,8 +44,8 @@ export default function AuthModal({ onSuccess }: AuthModalProps) {
       style={{ background: "rgba(0,0,0,0.85)", backdropFilter: "blur(8px)" }}
     >
       <div
-        className="w-full max-w-sm rounded-2xl overflow-hidden"
-        style={{ background: "var(--card)", border: "1px solid var(--border)", boxShadow: "0 0 60px rgba(124,58,237,0.15)" }}
+        className="w-full max-w-sm rounded-2xl overflow-y-auto"
+        style={{ background: "var(--card)", border: "1px solid var(--border)", boxShadow: "0 0 60px rgba(124,58,237,0.15)", maxHeight: "calc(100dvh - 2rem)" }}
       >
         {/* Header */}
         <div className="px-6 pt-6 pb-4 text-center">

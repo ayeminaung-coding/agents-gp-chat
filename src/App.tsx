@@ -11,8 +11,11 @@ import RoomsPanel from "./components/RoomsPanel";
 import AuthModal from "./components/AuthModal";
 import SettingsModal from "./components/SettingsModal";
 import ContextBar, { planCompaction, DEFAULT_LIMIT } from "./components/ContextBar";
-import ShareModal, { encodeShare, decodeShare } from "./components/ShareModal";
+import ShareModal from "./components/ShareModal";
+import { decodeShare } from "./lib/share";
 import SharedView from "./components/SharedView";
+import MobileDrawer from "./components/MobileDrawer";
+import { useBreakpoint } from "./hooks/useBreakpoint";
 import { getCurrentUser, logout, onAuthChange, User } from "./store/auth";
 import { SUPABASE_CONFIGURED } from "./lib/supabase/config";
 import { estimateTokens, fetchProviders, MODEL_CONTEXT_LIMITS, Provider } from "./store/providers";
@@ -146,6 +149,32 @@ export default function App() {
   const [showSettings, setShowSettings] = useState(false);
   const [showShare, setShowShare] = useState(false);
   const [panels, setPanels] = useState<PanelVisibility>({ rooms: true, agents: true, insights: true });
+  const breakpoint = useBreakpoint();
+
+  // A panel is "docked" when it sits in the flex row beside the chat. Anything
+  // not docked slides over the chat instead, so the transcript keeps the full
+  // width on the screens that have none to spare. A tablet has room for one
+  // dock; the roster is the panel worth keeping in view during a debate.
+  const isDocked = useCallback(
+    (key: keyof PanelVisibility) => {
+      if (breakpoint === "desktop") return true;
+      if (breakpoint === "tablet") return key === "agents";
+      return false;
+    },
+    [breakpoint]
+  );
+
+  // Crossing a breakpoint re-seeds which panels are showing: everything on a
+  // desktop, the roster on a tablet, nothing over a phone's chat.
+  useEffect(() => {
+    setPanels(
+      breakpoint === "desktop"
+        ? { rooms: true, agents: true, insights: true }
+        : breakpoint === "tablet"
+          ? { rooms: false, agents: true, insights: false }
+          : { rooms: false, agents: false, insights: false }
+    );
+  }, [breakpoint]);
 
   const [rooms, setRooms] = useState<Room[]>([]);
   const [activeRoomId, setActiveRoomId] = useState<string | null>(null);
@@ -774,7 +803,23 @@ export default function App() {
   }
 
   function togglePanel(key: keyof PanelVisibility) {
-    setPanels((p) => ({ ...p, [key]: !p[key] }));
+    setPanels((p) => {
+      const open = !p[key];
+      // Docked panels toggle independently. Drawers do not: two of them
+      // stacked over the same chat would leave the top one unreachable.
+      if (!open || isDocked(key)) return { ...p, [key]: open };
+      const next: PanelVisibility = { ...p, [key]: true };
+      for (const other of ["rooms", "agents", "insights"] as (keyof PanelVisibility)[]) {
+        if (other !== key && !isDocked(other)) next[other] = false;
+      }
+      return next;
+    });
+  }
+
+  // Picking a room on a phone should get the drawer out of the way.
+  function handleSelectRoom(roomId: string) {
+    setActiveRoomId(roomId);
+    if (!isDocked("rooms")) setPanels((p) => ({ ...p, rooms: false }));
   }
 
   // Until the mount effect has read window/localStorage we cannot know whether
@@ -807,41 +852,82 @@ export default function App() {
     return <AuthModal onSuccess={setUser} />;
   }
 
+  // Each panel is built once and then either docked into the row or handed to
+  // a drawer, so the two layouts cannot drift apart.
+  const roomsPanel = (
+    <RoomsPanel
+      rooms={rooms}
+      activeRoomId={activeRoomId}
+      onSelectRoom={handleSelectRoom}
+      onCreateRoom={createEmptyRoom}
+      onDeleteRoom={handleDeleteRoom}
+      onStopRoom={stopRoom}
+      onResumeRoom={(room) => startDebateInRoom(room)}
+      onCollapse={() => togglePanel("rooms")}
+    />
+  );
+
+  const agentsPanel = (
+    <Sidebar
+      agents={agents}
+      typingAgents={typingAgents}
+      activeAgents={activeAgents}
+      scores={scores}
+      onToggleAgent={toggleAgent}
+      messageCount={messageCount}
+      user={user}
+      onOpenSettings={() => setShowSettings(true)}
+      onCollapse={() => togglePanel("agents")}
+    />
+  );
+
+  const insightsPanel = (
+    <InsightsPanel
+      agents={agents}
+      scores={scores}
+      messages={messages}
+      pinnedMessages={pinnedMessages}
+      agentModels={agentModels}
+      topic={activeRoom?.topic?.title ?? ""}
+      isRunning={activeRoom?.isRunning ?? false}
+      onExport={handleExport}
+      onClearChat={handleClearRoom}
+      onCollapse={() => togglePanel("insights")}
+    />
+  );
+
+  function placePanel(
+    key: keyof PanelVisibility,
+    side: "left" | "right",
+    label: string,
+    panel: React.ReactNode
+  ) {
+    if (isDocked(key)) return panels[key] ? panel : null;
+    return (
+      <MobileDrawer open={panels[key]} side={side} label={label} onClose={() => togglePanel(key)}>
+        {panel}
+      </MobileDrawer>
+    );
+  }
+
   return (
     <div className="flex h-full w-full overflow-hidden grid-overlay" style={{ background: "var(--background)" }}>
       {showSettings && (
         <SettingsModal user={user} onClose={handleSettingsClose} onLogout={handleLogout} onUserUpdate={setUser} />
       )}
       {showShare && (
-        <ShareModal topic={activeRoom?.topic ?? null} messages={messages} roster={agents} onClose={() => setShowShare(false)} />
+        <ShareModal
+          topic={activeRoom?.topic ?? null}
+          messages={messages}
+          roster={agents}
+          roomId={activeRoom?.id ?? null}
+          onClose={() => setShowShare(false)}
+        />
       )}
 
-      {/* Left panels */}
-      {panels.rooms && (
-        <RoomsPanel
-          rooms={rooms}
-          activeRoomId={activeRoomId}
-          onSelectRoom={setActiveRoomId}
-          onCreateRoom={createEmptyRoom}
-          onDeleteRoom={handleDeleteRoom}
-          onStopRoom={stopRoom}
-          onResumeRoom={(room) => startDebateInRoom(room)}
-          onCollapse={() => togglePanel("rooms")}
-        />
-      )}
-      {panels.agents && (
-        <Sidebar
-          agents={agents}
-          typingAgents={typingAgents}
-          activeAgents={activeAgents}
-          scores={scores}
-          onToggleAgent={toggleAgent}
-          messageCount={messageCount}
-          user={user}
-          onOpenSettings={() => setShowSettings(true)}
-          onCollapse={() => togglePanel("agents")}
-        />
-      )}
+      {/* Left panels — docked beside the chat, or slid over it */}
+      {placePanel("rooms", "left", "Debate rooms", roomsPanel)}
+      {placePanel("agents", "left", "Agent roster", agentsPanel)}
 
       {/* Main */}
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
@@ -881,12 +967,12 @@ export default function App() {
           {messages.map((msg) => {
             if (msg.agentId === USER_ID) {
               return (
-                <div key={msg.id} className="message-in px-4 py-2">
-                  <div className="flex items-start gap-3 justify-end">
-                    <div className="rounded-xl px-4 py-2.5 max-w-md text-base leading-relaxed" style={{ background: "var(--primary)", color: "#fff", fontFamily: "'Outfit', sans-serif" }}>
+                <div key={msg.id} className="message-in px-3 py-2 sm:px-4">
+                  <div className="flex items-start gap-2 justify-end sm:gap-3">
+                    <div className="rounded-xl px-4 py-2.5 max-w-[80%] break-words text-base leading-relaxed sm:max-w-md" style={{ background: "var(--primary)", color: "#fff", fontFamily: "'Outfit', sans-serif" }}>
                       {msg.text}
                     </div>
-                    <div className="flex-shrink-0 flex items-center justify-center rounded-xl text-xl" style={{ width: 40, height: 40, background: "var(--primary)", marginTop: 2 }}>
+                    <div className="flex-shrink-0 flex items-center justify-center rounded-xl text-lg sm:text-xl" style={{ width: 34, height: 34, background: "var(--primary)", marginTop: 2 }}>
                       {user.avatar}
                     </div>
                   </div>
@@ -895,7 +981,7 @@ export default function App() {
             }
             if (msg.agentId === SYSTEM_ID) {
               return (
-                <div key={msg.id} className="message-in px-6 py-3 mx-4 my-2 rounded-xl" style={{ background: "var(--muted)", border: "1px solid var(--border)" }}>
+                <div key={msg.id} className="message-in px-4 py-3 mx-3 my-2 rounded-xl sm:px-6 sm:mx-4" style={{ background: "var(--muted)", border: "1px solid var(--border)" }}>
                   <p className="text-sm leading-relaxed whitespace-pre-line" style={{ color: "var(--muted-foreground)", fontFamily: "'JetBrains Mono', monospace", fontSize: 13 }}>
                     {msg.text}
                   </p>
@@ -914,14 +1000,14 @@ export default function App() {
             const agent = agents.find((a) => a.id === agentId);
             if (!agent) return null;
             return (
-              <div key={`typing-${agentId}`} className="flex items-center gap-3 px-4 py-2">
-                <div className="flex-shrink-0 flex items-center justify-center rounded-xl" style={{ width: 40, height: 40, background: `${agent.color}18`, border: `1.5px solid ${agent.color}35`, fontSize: 20 }}>
+              <div key={`typing-${agentId}`} className="flex items-center gap-2 px-3 py-2 sm:gap-3 sm:px-4">
+                <div className="flex-shrink-0 flex items-center justify-center rounded-xl" style={{ width: 34, height: 34, background: `${agent.color}18`, border: `1.5px solid ${agent.color}35`, fontSize: 18 }}>
                   {agent.emoji}
                 </div>
                 <div className="flex items-center gap-1.5 rounded-xl px-3 py-2" style={{ background: "var(--muted)" }}>
                   {[0, 1, 2].map((i) => <div key={i} className="typing-dot rounded-full" style={{ width: 6, height: 6, background: agent.color }} />)}
                 </div>
-                <span className="text-sm" style={{ color: "var(--muted-foreground)", fontFamily: "'JetBrains Mono', monospace", fontSize: 12 }}>
+                <span className="text-sm truncate" style={{ color: "var(--muted-foreground)", fontFamily: "'JetBrains Mono', monospace", fontSize: 12 }}>
                   {agent.name} is {PHASE_LABELS[phase]}...
                 </span>
               </div>
@@ -931,9 +1017,19 @@ export default function App() {
         </div>
 
         {/* Input bar */}
-        <div className="px-4 py-3 border-t" style={{ borderColor: "var(--border)", background: "var(--card)" }}>
+        <div
+          className="px-3 py-3 border-t sm:px-4"
+          style={{
+            borderColor: "var(--border)",
+            background: "var(--card)",
+            // Clears the home indicator on notched phones; 0 everywhere else.
+            paddingBottom: "calc(0.75rem + env(safe-area-inset-bottom))",
+          }}
+        >
           <form onSubmit={handleUserMessage} className="flex gap-2 items-center">
-            <div className="flex-shrink-0 flex items-center justify-center rounded-lg text-lg" style={{ width: 34, height: 34, background: "var(--muted)", flexShrink: 0 }}>
+            {/* The avatar is a decorative echo of the composer — the first
+                thing to go when the row gets tight. */}
+            <div className="hidden flex-shrink-0 items-center justify-center rounded-lg text-lg sm:flex" style={{ width: 34, height: 34, background: "var(--muted)", flexShrink: 0 }}>
               {user.avatar}
             </div>
             <div className="flex-1 flex items-center rounded-xl px-3 py-2" style={{ background: "var(--muted)", border: "1px solid var(--border)" }}>
@@ -943,30 +1039,35 @@ export default function App() {
                 onChange={(e) => setUserInput(e.target.value)}
                 placeholder={activeRoom ? "Message the debate..." : "Create a room to start"}
                 disabled={!activeRoom}
-                className="flex-1 bg-transparent outline-none text-base"
-                style={{ color: "var(--foreground)", fontFamily: "'Outfit', sans-serif" }}
+                className="flex-1 min-w-0 bg-transparent outline-none text-base"
+                // 16px is the threshold below which iOS Safari zooms in on focus.
+                style={{ color: "var(--foreground)", fontFamily: "'Outfit', sans-serif", fontSize: 16 }}
               />
             </div>
             <button
               type="submit"
               disabled={!userInput.trim() || !activeRoom}
-              className="rounded-xl px-4 py-2 text-base font-medium transition-all flex-shrink-0"
+              aria-label="Send message"
+              className="rounded-xl px-3 py-2 text-base font-medium transition-all flex-shrink-0 sm:px-4"
               style={{
                 background: userInput.trim() && activeRoom ? "var(--primary)" : "var(--muted)",
                 color: userInput.trim() && activeRoom ? "#fff" : "var(--muted-foreground)",
                 border: "none",
                 cursor: userInput.trim() && activeRoom ? "pointer" : "not-allowed",
                 fontFamily: "'Outfit', sans-serif",
+                minHeight: 38,
               }}
             >
-              Send
+              <span className="hidden sm:inline">Send</span>
+              <span className="sm:hidden" aria-hidden="true">↑</span>
             </button>
             {activeRoom && !activeRoom.isRunning && activeRoom.topic && (
               <button
                 type="button"
                 onClick={() => startDebateInRoom(activeRoom)}
+                aria-label="Resume debate"
                 className="rounded-xl px-3 py-2 text-base font-medium flex-shrink-0"
-                style={{ background: "#10b98118", color: "#10b981", border: "1px solid #10b98130", cursor: "pointer", fontFamily: "'Outfit', sans-serif" }}
+                style={{ background: "#10b98118", color: "#10b981", border: "1px solid #10b98130", cursor: "pointer", fontFamily: "'Outfit', sans-serif", minHeight: 38 }}
               >
                 ▶
               </button>
@@ -976,27 +1077,14 @@ export default function App() {
       </div>
 
       {/* Right panel */}
-      {panels.insights && (
-        <InsightsPanel
-          agents={agents}
-          scores={scores}
-          messages={messages}
-          pinnedMessages={pinnedMessages}
-          agentModels={agentModels}
-          topic={activeRoom?.topic?.title ?? ""}
-          isRunning={activeRoom?.isRunning ?? false}
-          onExport={handleExport}
-          onClearChat={handleClearRoom}
-          onCollapse={() => togglePanel("insights")}
-        />
-      )}
+      {placePanel("insights", "right", "Debate insights", insightsPanel)}
     </div>
   );
 }
 
 function SetupNotice() {
   return (
-    <div className="flex flex-col items-center justify-center h-full w-full px-8 text-center" style={{ background: "var(--background)" }}>
+    <div className="flex flex-col items-center justify-center h-full w-full px-6 text-center sm:px-8" style={{ background: "var(--background)" }}>
       <div className="text-6xl mb-6">🔌</div>
       <h2 className="text-2xl font-bold mb-3" style={{ fontFamily: "'Fraunces', serif", fontStyle: "italic", color: "var(--foreground)" }}>
         Supabase isn&apos;t connected
@@ -1019,7 +1107,7 @@ SUPABASE_SERVICE_ROLE_KEY=<service role key>`}
 
 function NoRoomState({ onCreate }: { onCreate: () => void }) {
   return (
-    <div className="flex flex-col items-center justify-center h-full px-8 text-center" style={{ minHeight: 400 }}>
+    <div className="flex flex-col items-center justify-center h-full px-6 text-center sm:px-8" style={{ minHeight: 400 }}>
       <div className="text-6xl mb-6" style={{ filter: "drop-shadow(0 0 24px rgba(124,58,237,0.4))" }}>🗂️</div>
       <h2 className="text-2xl font-bold mb-3" style={{ fontFamily: "'Fraunces', serif", fontStyle: "italic", color: "var(--foreground)" }}>No room selected</h2>
       <p className="text-base mb-6 max-w-xs leading-relaxed" style={{ color: "var(--muted-foreground)", fontFamily: "'Outfit', sans-serif" }}>
@@ -1038,7 +1126,7 @@ function NoRoomState({ onCreate }: { onCreate: () => void }) {
 
 function PickTopicPrompt() {
   return (
-    <div className="flex flex-col items-center justify-center h-full px-8 text-center" style={{ minHeight: 400 }}>
+    <div className="flex flex-col items-center justify-center h-full px-6 text-center sm:px-8" style={{ minHeight: 400 }}>
       <div className="text-5xl mb-5" style={{ filter: "drop-shadow(0 0 20px rgba(6,182,212,0.3))" }}>💬</div>
       <h2 className="text-xl font-bold mb-2" style={{ fontFamily: "'Fraunces', serif", fontStyle: "italic", color: "var(--foreground)" }}>
         Empty room
@@ -1052,7 +1140,7 @@ function PickTopicPrompt() {
 
 function EmptyRoom({ topic, onStart }: { topic: Topic; onStart: () => void }) {
   return (
-    <div className="flex flex-col items-center justify-center h-full px-8 text-center" style={{ minHeight: 400 }}>
+    <div className="flex flex-col items-center justify-center h-full px-6 text-center sm:px-8" style={{ minHeight: 400 }}>
       <div className="text-6xl mb-5" style={{ filter: "drop-shadow(0 0 20px rgba(124,58,237,0.3))" }}>🤖</div>
       <span className="text-sm px-2 py-0.5 rounded-full mb-3" style={{ background: "var(--primary)", color: "#fff", fontFamily: "'JetBrains Mono', monospace", fontSize: 11 }}>
         {topic.category}

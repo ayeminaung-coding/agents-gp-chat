@@ -24,10 +24,10 @@ SUPABASE_SERVICE_ROLE_KEY=<service role key>
 The service-role key bypasses row level security and is the only route to
 Vault. It must stay server-side — never give it a `NEXT_PUBLIC_` prefix.
 
-## 2. Run the migration
+## 2. Run the migrations
 
-Paste `supabase/migrations/20260821000000_init.sql` into the SQL editor in the
-Supabase dashboard and run it, or apply it with the CLI:
+Paste each file in `supabase/migrations/`, oldest first, into the SQL editor in
+the Supabase dashboard and run it, or apply them all with the CLI:
 
 ```bash
 supabase link --project-ref <project-ref>
@@ -43,8 +43,13 @@ It creates:
 | `messages` | append-only transcript, ordered by a server-assigned `seq` |
 | `room_summaries` | compaction summaries; superseded messages are kept |
 | `provider_credentials` | base URL, enabled flag, model catalogue, `last_four` |
+| `shares` | frozen transcript snapshots behind a short `/s/<id>` link |
 
 Every table is protected by row level security keyed on `auth.uid()`.
+
+`shares` grants nothing to `anon`: opening a share link goes through a route
+handler that resolves the id with the service role, so the ten-character id is
+the only thing that reaches a snapshot.
 
 ## 3. Email confirmation (optional)
 

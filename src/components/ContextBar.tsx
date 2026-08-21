@@ -35,7 +35,7 @@ export default function ContextBar({
 
   return (
     <div
-      className="flex items-center gap-3 px-4 py-2 border-b"
+      className="flex items-center gap-2 px-3 py-2 border-b sm:gap-3 sm:px-4"
       style={{
         borderColor: "var(--border)",
         background: isDanger ? "#f43f5e08" : isWarning ? "#f59e0b08" : "transparent",
@@ -57,9 +57,10 @@ export default function ContextBar({
         />
       </div>
 
-      {/* Token count */}
+      {/* Token count — the bar carries the signal on narrow screens, so the
+          exact figures only appear once there is room for them. */}
       <span
-        className="text-sm flex-shrink-0 tabular-nums"
+        className="hidden text-sm flex-shrink-0 tabular-nums sm:inline"
         style={{ color, fontFamily: "'JetBrains Mono', monospace", fontSize: 11 }}
       >
         ~{formatTokens(usedTokens)} / {formatTokens(contextLimit)}
@@ -67,7 +68,7 @@ export default function ContextBar({
 
       {/* Remaining */}
       <span
-        className="text-sm flex-shrink-0"
+        className="hidden text-sm flex-shrink-0 md:inline"
         style={{ color: "var(--muted-foreground)", fontFamily: "'JetBrains Mono', monospace", fontSize: 11 }}
       >
         {formatTokens(remaining)} left
@@ -76,6 +77,8 @@ export default function ContextBar({
       {/* Auto-compact toggle */}
       <button
         onClick={onToggleAutoCompact}
+        aria-label="Toggle auto-compaction"
+        aria-pressed={autoCompact}
         className="flex items-center gap-1 rounded px-2 py-0.5 text-sm flex-shrink-0 transition-all"
         style={{
           background: autoCompact ? "#06b6d422" : "var(--muted)",
@@ -86,13 +89,14 @@ export default function ContextBar({
           fontSize: 11,
         }}
       >
-        ⚡ auto
+        ⚡<span className="hidden sm:inline">auto</span>
       </button>
 
       {/* Compact now */}
       {(isWarning || messages.length > 20) && (
         <button
           onClick={onCompactNow}
+          aria-label="Compact context now"
           className="flex items-center gap-1 rounded px-2 py-0.5 text-sm flex-shrink-0 transition-all hover:opacity-80"
           style={{
             background: isDanger ? "#f43f5e22" : "#f59e0b22",
@@ -104,7 +108,8 @@ export default function ContextBar({
           }}
           title="Summarize oldest messages to free context"
         >
-          {isDanger ? "⚠ compact now" : "✂ compact"}
+          {isDanger ? "⚠" : "✂"}
+          <span className="hidden sm:inline">{isDanger ? "compact now" : "compact"}</span>
         </button>
       )}
     </div>

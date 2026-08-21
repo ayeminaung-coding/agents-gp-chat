@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { useHasHover } from "../hooks/useBreakpoint";
 import { Agent } from "../data/agents";
 import { REACTIONS, REACTION_EMOJIS, type Reactions } from "../data/reactions";
 
@@ -45,23 +46,24 @@ export default function MessageBubble({
     return found ? { face: found.emoji, name: found.name } : { face: "🤖", name: id };
   }
   const [showReactions, setShowReactions] = useState(false);
+  const hasHover = useHasHover();
   const timeStr = message.timestamp.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
   return (
     <div
-      className="message-in group relative flex gap-3 px-4 py-2 hover:bg-white/[0.01] transition-colors"
-      onMouseEnter={() => setShowReactions(true)}
-      onMouseLeave={() => setShowReactions(false)}
+      className="message-in group relative flex gap-2 px-3 py-2 hover:bg-white/[0.01] transition-colors sm:gap-3 sm:px-4"
+      // A touch screen never fires hover, so the reaction bar would be
+      // unreachable there. Tapping the message toggles it instead.
+      onMouseEnter={hasHover ? () => setShowReactions(true) : undefined}
+      onMouseLeave={hasHover ? () => setShowReactions(false) : undefined}
+      onClick={hasHover ? undefined : () => setShowReactions((v) => !v)}
     >
       {/* Avatar */}
       <div
-        className="flex-shrink-0 flex items-center justify-center rounded-xl mt-0.5"
+        className="flex-shrink-0 flex h-[34px] w-[34px] items-center justify-center rounded-xl mt-0.5 text-lg sm:h-10 sm:w-10 sm:text-xl"
         style={{
-          width: 40,
-          height: 40,
           background: `${agent.color}18`,
           border: `1.5px solid ${agent.color}35`,
-          fontSize: 20,
         }}
       >
         {agent.emoji}
@@ -168,7 +170,7 @@ export default function MessageBubble({
       {/* Action toolbar */}
       {showReactions && !message.isStreaming && (
         <div
-          className="absolute right-4 top-2 flex items-center gap-1 rounded-lg px-2 py-1"
+          className="absolute right-3 top-2 flex max-w-[calc(100%_-_1.5rem)] flex-wrap items-center gap-1 rounded-lg px-2 py-1 sm:right-4 sm:flex-nowrap"
           style={{
             background: "var(--card)",
             border: "1px solid var(--border)",

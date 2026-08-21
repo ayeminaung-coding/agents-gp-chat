@@ -58,7 +58,7 @@ export default function TopicBar({ currentTopic, isRunning, onStart, onStop, onN
     <div className="relative">
       {/* Main bar */}
       <div
-        className="flex items-center gap-3 px-4 py-3 border-b"
+        className="flex items-center gap-2 px-3 py-2.5 border-b sm:gap-3 sm:px-4 sm:py-3"
         style={{
           background: "var(--card)",
           borderColor: "var(--border)",
@@ -68,9 +68,9 @@ export default function TopicBar({ currentTopic, isRunning, onStart, onStop, onN
         {/* Topic display */}
         <div className="flex-1 min-w-0">
           {currentTopic ? (
-            <div className="flex items-center gap-2 flex-wrap">
+            <div className="flex items-center gap-2 min-w-0 sm:flex-wrap">
               <span
-                className="text-sm px-2 py-0.5 rounded-full"
+                className="hidden text-sm px-2 py-0.5 rounded-full sm:inline"
                 style={{
                   background: "var(--primary)",
                   color: "#fff",
@@ -93,7 +93,7 @@ export default function TopicBar({ currentTopic, isRunning, onStart, onStop, onN
                     style={{ width: 6, height: 6, background: "#10b981" }}
                   />
                   <span
-                    className="text-sm"
+                    className="hidden text-sm sm:inline"
                     style={{ color: "#10b981", fontFamily: "'JetBrains Mono', monospace", fontSize: 12 }}
                   >
                     LIVE
@@ -103,85 +103,96 @@ export default function TopicBar({ currentTopic, isRunning, onStart, onStop, onN
             </div>
           ) : (
             <span
-              className="text-base"
+              className="block truncate text-base"
               style={{ color: "var(--muted-foreground)", fontFamily: "'Outfit', sans-serif" }}
             >
-              No topic selected — pick one to start the debate
+              <span className="hidden sm:inline">No topic selected — pick one to start the debate</span>
+              <span className="sm:hidden">No topic selected</span>
             </span>
           )}
         </div>
 
         {/* Controls */}
-        <div className="flex items-center gap-2 flex-shrink-0">
+        <div className="flex items-center gap-1 flex-shrink-0 sm:gap-2">
           {isRunning ? (
             <button
               onClick={onStop}
-              className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium transition-all hover:opacity-80"
+              aria-label="Stop debate"
+              className="flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-sm font-medium transition-all hover:opacity-80 sm:px-3"
               style={{
                 background: "#f43f5e22",
                 color: "#f43f5e",
                 border: "1px solid #f43f5e40",
                 cursor: "pointer",
                 fontFamily: "'Outfit', sans-serif",
+                minHeight: 34,
               }}
             >
-              ⏹ Stop
+              ⏹<span className="hidden sm:inline">Stop</span>
             </button>
           ) : (
             currentTopic && (
               <button
                 onClick={() => onStart(currentTopic)}
-                className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium transition-all hover:opacity-80"
+                aria-label="Resume debate"
+                className="flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-sm font-medium transition-all hover:opacity-80 sm:px-3"
                 style={{
                   background: "#10b98122",
                   color: "#10b981",
                   border: "1px solid #10b98140",
                   cursor: "pointer",
                   fontFamily: "'Outfit', sans-serif",
+                  minHeight: 34,
                 }}
               >
-                ▶ Resume
+                ▶<span className="hidden sm:inline">Resume</span>
               </button>
             )
           )}
 
           <button
             onClick={handleRandom}
-            className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium transition-all hover:opacity-80"
+            aria-label="Pick a random topic"
+            className="flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-sm font-medium transition-all hover:opacity-80 sm:px-3"
             style={{
               background: "var(--accent)",
               color: "#fff",
               border: "none",
               cursor: "pointer",
               fontFamily: "'Outfit', sans-serif",
+              minHeight: 34,
             }}
           >
-            🎲 Random
+            🎲<span className="hidden sm:inline">Random</span>
           </button>
 
           <button
             onClick={() => setShowPicker(!showPicker)}
-            className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium transition-all"
+            aria-label="Choose a topic"
+            aria-expanded={showPicker}
+            className="flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-sm font-medium transition-all sm:px-3"
             style={{
               background: showPicker ? "var(--primary)" : "var(--muted)",
               color: showPicker ? "#fff" : "var(--foreground)",
               border: "1px solid var(--border)",
               cursor: "pointer",
               fontFamily: "'Outfit', sans-serif",
+              minHeight: 34,
             }}
           >
-            📋 Topics
+            📋<span className="hidden sm:inline">Topics</span>
           </button>
 
           {/* Divider */}
-          <div style={{ width: 1, height: 18, background: "var(--border)", flexShrink: 0 }} />
+          <div className="hidden sm:block" style={{ width: 1, height: 18, background: "var(--border)", flexShrink: 0 }} />
 
           {/* Share — icon only */}
           {hasMessages && (
             <button
               onClick={onShare}
               title="Share chat history"
-              className="flex items-center justify-center rounded-lg transition-all hover:bg-white/10"
+              aria-label="Share chat history"
+              className="flex flex-shrink-0 items-center justify-center rounded-lg transition-all hover:bg-white/10"
               style={{ width: 34, height: 34, background: "transparent", border: "1px solid var(--border)", cursor: "pointer", fontSize: 17 }}
             >
               🔗
@@ -201,10 +212,11 @@ export default function TopicBar({ currentTopic, isRunning, onStart, onStop, onN
                   key={key}
                   onClick={() => onTogglePanel(key)}
                   title={`${panels[key] ? "Hide" : "Show"} ${label}`}
-                  className="rounded-md flex items-center justify-center transition-all"
+                  aria-label={`${panels[key] ? "Hide" : "Show"} ${label}`}
+                  aria-pressed={panels[key]}
+                  // Roomier hit area on touch, original size once there is a pointer.
+                  className="h-8 w-8 rounded-md flex items-center justify-center transition-all sm:h-[30px] sm:w-[30px]"
                   style={{
-                    width: 30,
-                    height: 30,
                     background: panels[key] ? "var(--card)" : "transparent",
                     border: "none",
                     cursor: "pointer",
@@ -224,9 +236,10 @@ export default function TopicBar({ currentTopic, isRunning, onStart, onStop, onN
       {/* Topic picker dropdown */}
       {showPicker && (
         <div
-          className="absolute top-full right-0 z-50 rounded-xl shadow-2xl overflow-hidden"
+          className="absolute top-full right-0 left-2 z-50 rounded-xl shadow-2xl overflow-hidden sm:left-auto sm:w-[480px]"
           style={{
-            width: 480,
+            // Never wider than the viewport, never wider than it needs to be.
+            maxWidth: "calc(100vw - 1rem)",
             background: "var(--card)",
             border: "1px solid var(--border)",
             marginTop: 4,
@@ -247,12 +260,13 @@ export default function TopicBar({ currentTopic, isRunning, onStart, onStop, onN
                 onChange={(e) => setCustomTopic(e.target.value)}
                 onKeyDown={(e) => e.key === "Enter" && handleCustomSubmit()}
                 placeholder="Enter your own debate topic..."
-                className="flex-1 rounded-lg px-3 py-2 text-base outline-none"
+                className="flex-1 min-w-0 rounded-lg px-3 py-2 text-base outline-none"
                 style={{
                   background: "var(--muted)",
                   border: "1px solid var(--border)",
                   color: "var(--foreground)",
                   fontFamily: "'Outfit', sans-serif",
+                  fontSize: 16,
                 }}
               />
               <button
@@ -297,7 +311,7 @@ export default function TopicBar({ currentTopic, isRunning, onStart, onStop, onN
           </div>
 
           {/* Topic list */}
-          <div className="max-h-64 overflow-y-auto">
+          <div className="max-h-[50vh] overflow-y-auto sm:max-h-64">
             {filteredTopics.map((topic) => (
               <button
                 key={topic.id}
@@ -306,7 +320,7 @@ export default function TopicBar({ currentTopic, isRunning, onStart, onStop, onN
                 style={{ borderColor: "var(--border)", cursor: "pointer", background: "transparent" }}
               >
                 <div className="flex items-start justify-between gap-3">
-                  <div>
+                  <div className="min-w-0">
                     <div
                       className="text-base font-medium"
                       style={{ color: "var(--foreground)", fontFamily: "'Outfit', sans-serif" }}
@@ -321,7 +335,7 @@ export default function TopicBar({ currentTopic, isRunning, onStart, onStop, onN
                     </div>
                   </div>
                   <span
-                    className="flex-shrink-0 text-sm px-2 py-0.5 rounded-full"
+                    className="hidden flex-shrink-0 text-sm px-2 py-0.5 rounded-full sm:inline-block"
                     style={{
                       background: "var(--muted)",
                       color: "var(--muted-foreground)",

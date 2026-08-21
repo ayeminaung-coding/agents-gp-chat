@@ -31,10 +31,9 @@ export default function Sidebar({
 
   return (
     <aside
-      className="flex flex-col border-r"
+      // Fills its drawer below lg; pins to its docked width from lg up.
+      className="flex w-full flex-col border-r lg:w-60 lg:min-w-60 lg:flex-shrink-0"
       style={{
-        width: 240,
-        minWidth: 240,
         background: "var(--card)",
         borderColor: "var(--border)",
       }}

@@ -2,7 +2,7 @@
 
 import { Message } from "./MessageBubble";
 import { Topic } from "../data/topics";
-import type { SharedPayload } from "./ShareModal";
+import type { SharedPayload } from "../lib/share";
 
 type SharedAgent = SharedPayload["roster"][number];
 
@@ -30,15 +30,15 @@ export default function SharedView({ topic, messages, roster, onExit }: SharedVi
     <div className="flex flex-col h-full w-full grid-overlay" style={{ background: "var(--background)" }}>
       {/* Header */}
       <div
-        className="flex items-center justify-between px-6 py-4 border-b flex-shrink-0"
+        className="flex items-center justify-between gap-2 px-3 py-3 border-b flex-shrink-0 sm:px-6 sm:py-4"
         style={{ background: "var(--card)", borderColor: "var(--border)" }}
       >
-        <div className="flex items-center gap-4">
-          <div className="text-2xl" style={{ filter: "drop-shadow(0 0 12px rgba(124,58,237,0.4))" }}>🤖</div>
-          <div>
+        <div className="flex min-w-0 items-center gap-2 sm:gap-4">
+          <div className="flex-shrink-0 text-2xl" style={{ filter: "drop-shadow(0 0 12px rgba(124,58,237,0.4))" }}>🤖</div>
+          <div className="min-w-0">
             <div className="flex items-center gap-2">
               <span
-                className="text-sm px-2 py-0.5 rounded-full"
+                className="hidden text-sm px-2 py-0.5 rounded-full sm:inline"
                 style={{ background: "var(--muted)", color: "var(--muted-foreground)", fontFamily: "'JetBrains Mono', monospace", fontSize: 11 }}
               >
                 SHARED DEBATE
@@ -53,16 +53,16 @@ export default function SharedView({ topic, messages, roster, onExit }: SharedVi
               )}
             </div>
             <h1
-              className="text-base font-bold mt-0.5"
+              className="truncate text-base font-bold mt-0.5"
               style={{ fontFamily: "'Fraunces', serif", fontStyle: "italic", color: "var(--foreground)" }}
             >
               {topic?.title ?? "Untitled Debate"}
             </h1>
           </div>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-shrink-0 items-center gap-2 sm:gap-3">
           {/* Agent avatars */}
-          <div className="flex items-center">
+          <div className="hidden items-center sm:flex">
             {agentIds.slice(0, 5).map((id, i) => {
               const agent = lookup(id);
               return (
@@ -84,14 +84,14 @@ export default function SharedView({ topic, messages, roster, onExit }: SharedVi
             })}
           </div>
           <span
-            className="text-sm"
+            className="hidden text-sm md:inline"
             style={{ color: "var(--muted-foreground)", fontFamily: "'JetBrains Mono', monospace", fontSize: 12 }}
           >
             {messages.length} messages
           </span>
           <button
             onClick={onExit}
-            className="rounded-xl px-4 py-2 text-sm font-medium transition-all hover:opacity-80"
+            className="whitespace-nowrap rounded-xl px-3 py-2 text-sm font-medium transition-all hover:opacity-80 sm:px-4"
             style={{ background: "var(--primary)", color: "#fff", border: "none", cursor: "pointer", fontFamily: "'Outfit', sans-serif" }}
           >
             Open App →
@@ -100,13 +100,13 @@ export default function SharedView({ topic, messages, roster, onExit }: SharedVi
       </div>
 
       {/* Messages */}
-      <div className="flex-1 overflow-y-auto py-4 max-w-3xl mx-auto w-full px-4">
+      <div className="flex-1 overflow-y-auto py-4 max-w-3xl mx-auto w-full px-3 sm:px-4">
         {messages.map((msg) => {
           if (msg.agentId === "__user__") {
             return (
               <div key={msg.id} className="flex justify-end mb-3">
                 <div
-                  className="rounded-xl px-4 py-2.5 max-w-md text-base leading-relaxed"
+                  className="rounded-xl px-4 py-2.5 max-w-[85%] break-words text-base leading-relaxed sm:max-w-md"
                   style={{ background: "var(--primary)", color: "#fff", fontFamily: "'Outfit', sans-serif" }}
                 >
                   {msg.text}
