@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { Agent } from "../data/agents";
+import { REACTIONS, REACTION_EMOJIS, type Reactions } from "../data/reactions";
 
 export interface Message {
   id: string;
@@ -9,7 +10,7 @@ export interface Message {
   text: string;
   timestamp: Date;
   isStreaming?: boolean;
-  reactions: Record<string, number>;
+  reactions: Reactions;
   isPinned?: boolean;
   replyTo?: string;
 }
@@ -21,9 +22,11 @@ interface MessageBubbleProps {
   replyToText?: string;
   onReact: (msgId: string, emoji: string) => void;
   onPin: (msgId: string) => void;
+  /** Everyone who could have reacted, so a reaction can be attributed. */
+  roster?: Agent[];
+  /** Marks the observer's own reactions. */
+  userId?: string;
 }
-
-const REACTION_EMOJIS = ["👍", "🔥", "🤔", "💡", "❌"];
 
 export default function MessageBubble({
   message,
@@ -32,7 +35,15 @@ export default function MessageBubble({
   replyToText,
   onReact,
   onPin,
+  roster = [],
+  userId = "__user__",
 }: MessageBubbleProps) {
+  /** The face to show for one reactor, and the name behind it. */
+  function reactorFace(id: string): { face: string; name: string } {
+    if (id === userId) return { face: "🧑", name: "You" };
+    const found = roster.find((a) => a.id === id);
+    return found ? { face: found.emoji, name: found.name } : { face: "🤖", name: id };
+  }
   const [showReactions, setShowReactions] = useState(false);
   const timeStr = message.timestamp.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
@@ -115,25 +126,41 @@ export default function MessageBubble({
         </p>
 
         {/* Reactions */}
-        {Object.entries(message.reactions).filter(([, count]) => count > 0).length > 0 && (
+        {Object.values(message.reactions).some((reactors) => reactors.length > 0) && (
           <div className="flex gap-1 mt-2 flex-wrap">
             {Object.entries(message.reactions)
-              .filter(([, count]) => count > 0)
-              .map(([emoji, count]) => (
-                <button
-                  key={emoji}
-                  onClick={() => onReact(message.id, emoji)}
-                  className="flex items-center gap-1 rounded-full px-2 py-0.5 text-sm transition-all"
-                  style={{
-                    background: "var(--muted)",
-                    border: "1px solid var(--border)",
-                    color: "var(--foreground)",
-                    cursor: "pointer",
-                  }}
-                >
-                  {emoji} <span style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 12 }}>{count}</span>
-                </button>
-              ))}
+              .filter(([, reactors]) => reactors.length > 0)
+              .map(([emoji, reactors]) => {
+                const faces = reactors.map(reactorFace);
+                const mine = reactors.includes(userId);
+                const meaning = REACTIONS.find((r) => r.emoji === emoji)?.meaning ?? "";
+                return (
+                  <button
+                    key={emoji}
+                    onClick={() => onReact(message.id, emoji)}
+                    title={`${faces.map((f) => f.name).join(", ")}${meaning ? ` — ${meaning}` : ""}`}
+                    className="flex items-center gap-1 rounded-full px-2 py-0.5 text-sm transition-all"
+                    style={{
+                      // The observer's own reactions are highlighted, so it is
+                      // obvious at a glance which of these the models gave.
+                      background: mine ? "var(--secondary)" : "var(--muted)",
+                      border: `1px solid ${mine ? "var(--primary)" : "var(--border)"}`,
+                      color: "var(--foreground)",
+                      cursor: "pointer",
+                    }}
+                  >
+                    {emoji}
+                    <span style={{ fontSize: 11, letterSpacing: "-1px" }}>
+                      {faces.slice(0, 4).map((f) => f.face).join("")}
+                    </span>
+                    {faces.length > 4 && (
+                      <span style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 11 }}>
+                        +{faces.length - 4}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
           </div>
         )}
       </div>

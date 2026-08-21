@@ -34,7 +34,7 @@ import {
   computeScores,
   countMessages,
   TurnError,
-  parseAddressee,
+  parseTurn,
   resolveAgent,
   resolveDisplayAgents,
   streamAgentTurn,
@@ -335,6 +335,7 @@ export default function App() {
       let placed = false;
       let finalText = "";
       let finalReplyTo: string | undefined;
+      let finalReaction: { emoji: string; targetId: string } | undefined;
 
       setTyping(agent.id, "waiting");
       try {
@@ -348,7 +349,7 @@ export default function App() {
               else setTyping(agent.id, progress.isReasoning ? "reasoning" : "waiting");
               return;
             }
-            const { replyTo, body } = parseAddressee(progress.text, roster);
+            const { replyTo, body } = parseTurn(progress.text, roster, agent.id);
             if (!placed) {
               // Hold the typing indicator until the first token lands, then
               // swap it for the real message bubble.
@@ -370,9 +371,10 @@ export default function App() {
           }
         );
 
-        const parsed = parseAddressee(final, roster);
+        const parsed = parseTurn(final, roster, agent.id);
         finalText = parsed.body.trim();
         finalReplyTo = parsed.replyTo;
+        finalReaction = parsed.reaction;
 
         if (placed) {
           patchMessage(roomId, msgId, { text: finalText, replyTo: finalReplyTo, isStreaming: false });
@@ -395,6 +397,9 @@ export default function App() {
         // — aborted, or failed — leaves no empty row behind.
         if (finalText) {
           void finalizeMessage(msgId, { text: finalText, replyTo: finalReplyTo });
+          if (finalReaction) {
+            applyAgentReaction(roomId, finalReaction.emoji, finalReaction.targetId, agent.id);
+          }
         } else {
           void deleteMessageRow(msgId);
         }
@@ -592,22 +597,51 @@ export default function App() {
     });
   }
 
-  function handleReact(msgId: string, emoji: string) {
-    if (!activeRoomId) return;
-    const current = roomsRef.current
-      .find((r) => r.id === activeRoomId)
-      ?.messages.find((m) => m.id === msgId);
+  /**
+   * Adds `reactorId`'s reaction to a message, or removes it if already there.
+   *
+   * Reactions carry who gave them, so one reactor counts once — which also
+   * stops a score being farmed by clicking the same emoji repeatedly.
+   */
+  function applyReaction(roomId: string, msgId: string, emoji: string, reactorId: string) {
+    const current = roomsRef.current.find((r) => r.id === roomId)?.messages.find((m) => m.id === msgId);
     if (!current) return;
 
-    const reactions = { ...current.reactions, [emoji]: (current.reactions[emoji] || 0) + 1 };
+    const existing = current.reactions[emoji] ?? [];
+    const next = existing.includes(reactorId)
+      ? existing.filter((id) => id !== reactorId)
+      : [...existing, reactorId];
+
+    const reactions = { ...current.reactions, [emoji]: next };
+    if (next.length === 0) delete reactions[emoji];
+
     setRooms((prev) =>
       prev.map((r) =>
-        r.id === activeRoomId
+        r.id === roomId
           ? { ...r, messages: r.messages.map((m) => (m.id === msgId ? { ...m, reactions } : m)) }
           : r
       )
     );
     void setMessageReactions(msgId, reactions);
+  }
+
+  function handleReact(msgId: string, emoji: string) {
+    if (!activeRoomId) return;
+    applyReaction(activeRoomId, msgId, emoji, USER_ID);
+  }
+
+  /**
+   * Lands an agent's reaction on the most recent thing its target actually
+   * said. A model reacts to the argument in front of it, so anything older
+   * would attach the reaction to the wrong point.
+   */
+  function applyAgentReaction(roomId: string, emoji: string, targetAgentId: string, reactorId: string) {
+    const room = roomsRef.current.find((r) => r.id === roomId);
+    const target = [...(room?.messages ?? [])].reverse().find(
+      (m) => m.agentId === targetAgentId && !m.isStreaming && m.text.trim().length > 0
+    );
+    if (!target) return;
+    applyReaction(roomId, target.id, emoji, reactorId);
   }
 
   function handlePin(msgId: string) {
@@ -756,6 +790,7 @@ export default function App() {
       <SharedView
         topic={sharedData.topic}
         messages={sharedData.messages}
+        roster={sharedData.roster}
         onExit={() => {
           window.location.hash = "";
           setViewingShared(false);
@@ -778,7 +813,7 @@ export default function App() {
         <SettingsModal user={user} onClose={handleSettingsClose} onLogout={handleLogout} onUserUpdate={setUser} />
       )}
       {showShare && (
-        <ShareModal topic={activeRoom?.topic ?? null} messages={messages} onClose={() => setShowShare(false)} />
+        <ShareModal topic={activeRoom?.topic ?? null} messages={messages} roster={agents} onClose={() => setShowShare(false)} />
       )}
 
       {/* Left panels */}
@@ -871,7 +906,7 @@ export default function App() {
             if (!agent) return null;
             const { replyToAgent, replyToText } = getReplyToInfo(msg);
             return (
-              <MessageBubble key={msg.id} message={msg} agent={agent} replyToAgent={replyToAgent} replyToText={replyToText} onReact={handleReact} onPin={handlePin} />
+              <MessageBubble key={msg.id} message={msg} agent={agent} replyToAgent={replyToAgent} replyToText={replyToText} onReact={handleReact} onPin={handlePin} roster={agents} userId={USER_ID} />
             );
           })}
 

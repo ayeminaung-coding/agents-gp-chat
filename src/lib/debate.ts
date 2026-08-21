@@ -3,6 +3,7 @@ import { Topic } from "../data/topics";
 import { Message } from "../components/MessageBubble";
 import { Provider, estimateTokens } from "../store/providers";
 import { AgentBinding } from "../store/agent-config";
+import { REACTIONS, isReactionEmoji, reactionWeight } from "../data/reactions";
 
 export const USER_ID = "__user__";
 export const SYSTEM_ID = "__system__";
@@ -89,9 +90,17 @@ export function buildSystemPrompt(agent: Agent, topic: Topic, roster: Agent[]): 
     `- Speak only as ${agent.name}. Never write another participant's turn, and never prefix your own name.`,
     `- Contribute exactly one message: 2-5 sentences, under 90 words.`,
     `- Move the debate forward. Add a new argument, concrete evidence, or a specific objection. Never restate a point already made.`,
-    `- To answer one participant directly, start your message with "@TheirName " and nothing before it.`,
+    `- To answer one participant directly, start your message with "@TheirName " — nothing before it except the optional reaction tag described below.`,
     `- Hold a real position and defend it. Disagreement is welcome; empty agreement is not.`,
-    `- Plain conversational prose. No markdown headings, no bullet lists, no stage directions, no emoji.`,
+    `- Plain conversational prose. No markdown headings, no bullet lists, no stage directions.`,
+    ``,
+    `You may also react to the last thing another participant said. To do it, put`,
+    `exactly one tag at the very start of your message, before the "@TheirName" if`,
+    `you use one, in the form [emoji @TheirName]:`,
+    ...REACTIONS.map((r) => `  ${r.emoji} — ${r.meaning}`),
+    `Example: [${REACTIONS[0].emoji} @${others[0] ?? "SomeModel"}] That reframes the problem usefully, but it ignores enforcement costs.`,
+    `React only when you mean it, never to yourself, and never more than one tag.`,
+    `Apart from that tag, use no emoji anywhere in your message.`,
   ].join("\n");
 }
 
@@ -149,16 +158,82 @@ export function buildTranscript(
  * the name matches a participant, so threading reflects what was actually said
  * rather than a coin flip.
  */
-export function parseAddressee(text: string, roster: Agent[]): { replyTo?: string; body: string } {
-  const match = /^\s*@([\w .-]{1,32}?)[,:]?\s+/.exec(text);
+/** A participant named the way a model spelled it, or undefined. */
+function matchAgent(spoken: string, roster: Agent[]): Agent | undefined {
+  const needle = spoken.trim().toLowerCase();
+  if (!needle) return undefined;
+  return roster.find(
+    (a) => a.name.toLowerCase() === needle || a.name.toLowerCase().startsWith(needle)
+  );
+}
+
+/**
+ * Splits a leading "[emoji @Name]" reaction tag off a turn.
+ *
+ * The tag rides along on a turn the agent was taking anyway, so a reaction
+ * costs no extra call — which matters because most of the roster runs on free
+ * tiers that rate-limit hard.
+ *
+ * An unparseable or self-directed tag is dropped from the body rather than
+ * left in it: a model that gets the syntax slightly wrong should not have its
+ * scaffolding published as if it were an argument.
+ */
+export function parseReaction(
+  text: string,
+  roster: Agent[],
+  selfId: string
+): { reaction?: { emoji: string; targetId: string }; body: string } {
+  const match = /^\s*\[\s*(\S+?)\s*@([\w .-]{1,32}?)\s*\]\s*/u.exec(text);
   if (!match) return { body: text };
 
-  const spoken = match[1].trim().toLowerCase();
-  const target = roster.find(
-    (a) => a.name.toLowerCase() === spoken || a.name.toLowerCase().startsWith(spoken)
-  );
+  const body = text.slice(match[0].length);
+  const [, emoji, spoken] = match;
+  if (!isReactionEmoji(emoji)) return { body };
+
+  const target = matchAgent(spoken, roster);
+  if (!target || target.id === selfId) return { body };
+  return { reaction: { emoji, targetId: target.id }, body };
+}
+
+export function parseAddressee(text: string, roster: Agent[]): { replyTo?: string; body: string } {
+  const at = /^\s*@/.exec(text);
+  if (!at) return { body: text };
+  const after = text.slice(at[0].length);
+  const lower = after.toLowerCase();
+
+  // Full names first, longest first. Most models here are named with spaces
+  // ("Gemini 3.7 Flash"), and a shortest-match rule stops at "Gemini" and
+  // leaves "3.7 Flash" at the head of the message as if it were the argument.
+  for (const agent of [...roster].sort((a, b) => b.name.length - a.name.length)) {
+    const name = agent.name.toLowerCase();
+    if (!lower.startsWith(name)) continue;
+    const rest = after.slice(name.length);
+    // Must end at a boundary, so "@GPT" cannot claim "@GPT-4".
+    if (rest && /^[\w.-]/.test(rest)) continue;
+    const gap = /^[,:]?\s*/.exec(rest)?.[0] ?? "";
+    return { replyTo: agent.id, body: after.slice(name.length + gap.length) };
+  }
+
+  // Then an abbreviation the model chose itself — "@Gemini" for "Gemini 3.7
+  // Flash". Only one token, so it cannot swallow the sentence.
+  const token = /^([\w.-]{1,32})[,:]?\s+/.exec(after);
+  if (!token) return { body: text };
+  const target = matchAgent(token[1], roster);
   if (!target) return { body: text };
-  return { replyTo: target.id, body: text.slice(match[0].length) };
+  return { replyTo: target.id, body: after.slice(token[0].length) };
+}
+
+/**
+ * Everything structural at the front of a turn: an optional reaction tag, then
+ * an optional "@Name" addressee, leaving the argument itself.
+ */
+export function parseTurn(
+  text: string,
+  roster: Agent[],
+  selfId: string
+): { reaction?: { emoji: string; targetId: string }; replyTo?: string; body: string } {
+  const { reaction, body } = parseReaction(text, roster, selfId);
+  return { reaction, ...parseAddressee(body, roster) };
 }
 
 /* ── Derived stats ── */
@@ -167,6 +242,11 @@ export function parseAddressee(text: string, roster: Agent[]): { replyTo?: strin
  * Debate score from what actually happened in the room: substance of an
  * agent's own messages, how often others addressed it, and the reactions and
  * pins its messages earned.
+ *
+ * Reactions are weighted rather than counted, because they do not all mean
+ * approval — see `REACTIONS`. Agent and human reactions count the same: a
+ * rival model conceding a point is at least as good evidence that it landed
+ * as the observer saying so.
  */
 export function computeScores(messages: Message[]): Record<string, number> {
   const scores: Record<string, number> = Object.fromEntries(AGENTS.map((a) => [a.id, 0]));
@@ -178,8 +258,9 @@ export function computeScores(messages: Message[]): Record<string, number> {
     const words = msg.text.trim().split(/\s+/).filter(Boolean).length;
     scores[msg.agentId] += Math.min(Math.round(words / 10), 8);
 
-    const reactions = Object.values(msg.reactions ?? {}).reduce((s, n) => s + n, 0);
-    scores[msg.agentId] += reactions * 2;
+    for (const [emoji, reactors] of Object.entries(msg.reactions ?? {})) {
+      scores[msg.agentId] += reactionWeight(emoji) * reactors.length;
+    }
     if (msg.isPinned) scores[msg.agentId] += 4;
 
     // Being answered directly is the clearest signal a point landed.

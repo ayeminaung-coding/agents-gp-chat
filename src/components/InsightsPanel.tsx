@@ -114,7 +114,10 @@ export default function InsightsPanel({
           .sort((a, b) => (scores[b.id] || 0) - (scores[a.id] || 0))
           .map((agent, i) => {
             const score = scores[agent.id] || 0;
-            const pct = maxScore > 0 ? (score / maxScore) * 100 : 0;
+            // Clamped: ❌ can take a score negative, and a negative width is
+            // invalid CSS, which makes the bar fall back to full — showing the
+            // worst-scoring agent with the longest bar.
+            const pct = Math.max(0, maxScore > 0 ? (score / maxScore) * 100 : 0);
             return (
               <div key={agent.id} className="mb-2.5">
                 <div className="flex items-center justify-between mb-1">

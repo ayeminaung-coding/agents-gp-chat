@@ -15,6 +15,8 @@
 import { supabaseBrowser } from "../lib/supabase/client";
 import { Message } from "../components/MessageBubble";
 import { Topic } from "../data/topics";
+import { normaliseReactions, type Reactions } from "../data/reactions";
+import { USER_ID } from "../lib/debate";
 
 export interface StoredRoom {
   id: string;
@@ -31,7 +33,8 @@ interface MessageRow {
   agent_id: string;
   content: string;
   reply_to_agent: string | null;
-  reactions: Record<string, number> | null;
+  /** Pre-attribution rows hold a numeric tally; current rows hold reactor ids. */
+  reactions: Record<string, number | string[]> | null;
   is_pinned: boolean;
   created_at: string;
 }
@@ -63,7 +66,7 @@ function toMessage(row: MessageRow): Message {
     agentId: row.agent_id,
     text: row.content,
     timestamp: new Date(row.created_at),
-    reactions: row.reactions ?? {},
+    reactions: normaliseReactions(row.reactions, USER_ID),
     isPinned: row.is_pinned,
     replyTo: row.reply_to_agent ?? undefined,
   };
@@ -215,7 +218,7 @@ export async function deleteMessageRow(messageId: string) {
   await supabaseBrowser().from("messages").delete().eq("id", messageId);
 }
 
-export async function setMessageReactions(messageId: string, reactions: Record<string, number>) {
+export async function setMessageReactions(messageId: string, reactions: Reactions) {
   await supabaseBrowser().from("messages").update({ reactions }).eq("id", messageId);
 }
 

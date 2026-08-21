@@ -3,19 +3,50 @@
 import { useState } from "react";
 import { Message } from "./MessageBubble";
 import { Topic } from "../data/topics";
-import { AGENTS } from "../data/agents";
+import { AGENTS, Agent } from "../data/agents";
 
 interface ShareModalProps {
   topic: Topic | null;
   messages: Message[];
+  /**
+   * The agents as the sender sees them — model-bound names and providers, not
+   * the default cast. A viewer has none of the sender's bindings, so the
+   * roster has to travel inside the link or the transcript renders under
+   * placeholder personas.
+   */
+  roster: Agent[];
   onClose: () => void;
 }
 
-export function encodeShare(topic: Topic | null, messages: Message[]): string {
+/** The slice of an agent a read-only transcript needs to render. */
+interface SharedAgent {
+  id: string;
+  name: string;
+  provider: string;
+  color: string;
+  emoji: string;
+}
+
+export interface SharedPayload {
+  topic: Topic | null;
+  messages: Message[];
+  roster: SharedAgent[];
+}
+
+/** Only the agents that actually spoke, so the link carries no dead weight. */
+function rosterFor(messages: Message[], roster: Agent[]): SharedAgent[] {
+  const spoke = new Set(messages.map((m) => m.agentId));
+  return roster
+    .filter((a) => spoke.has(a.id))
+    .map((a) => ({ id: a.id, name: a.name, provider: a.provider, color: a.color, emoji: a.emoji }));
+}
+
+export function encodeShare(topic: Topic | null, messages: Message[], roster: Agent[] = AGENTS): string {
   const payload = {
-    v: 1,
+    v: 2,
     topic,
-    messages: messages.slice(-80).map((m) => ({
+    roster: rosterFor(messages, roster),
+    messages: messages.map((m) => ({
       id: m.id,
       agentId: m.agentId,
       text: m.text,
@@ -25,12 +56,21 @@ export function encodeShare(topic: Topic | null, messages: Message[]): string {
   return btoa(encodeURIComponent(JSON.stringify(payload)));
 }
 
-export function decodeShare(encoded: string): { topic: Topic | null; messages: Message[] } | null {
+export function decodeShare(encoded: string): SharedPayload | null {
   try {
     const data = JSON.parse(decodeURIComponent(atob(encoded)));
     if (!data.v) return null;
+    // v1 links predate the travelling roster; fall back to the default cast so
+    // older links keep rendering.
+    const roster: SharedAgent[] = Array.isArray(data.roster) && data.roster.length > 0
+      ? data.roster
+      : rosterFor(
+          (data.messages ?? []).map((m: { agentId: string }) => ({ agentId: m.agentId }) as Message),
+          AGENTS
+        );
     return {
       topic: data.topic ?? null,
+      roster,
       messages: (data.messages ?? []).map((m: { id: string; agentId: string; text: string; ts: number }) => ({
         id: m.id,
         agentId: m.agentId,
@@ -46,7 +86,7 @@ export function decodeShare(encoded: string): { topic: Topic | null; messages: M
   }
 }
 
-export default function ShareModal({ topic, messages, onClose }: ShareModalProps) {
+export default function ShareModal({ topic, messages, roster, onClose }: ShareModalProps) {
   const [msgCount, setMsgCount] = useState<20 | 50 | "all">("all");
   const [copied, setCopied] = useState(false);
 
@@ -55,7 +95,7 @@ export default function ShareModal({ topic, messages, onClose }: ShareModalProps
       ? messages
       : messages.slice(-msgCount);
 
-  const encoded = encodeShare(topic, subset);
+  const encoded = encodeShare(topic, subset, roster);
   const shareUrl = `${window.location.origin}${window.location.pathname}#share=${encoded}`;
 
   function handleCopy() {
@@ -66,7 +106,7 @@ export default function ShareModal({ topic, messages, onClose }: ShareModalProps
   }
 
   const agentIds = [...new Set(subset.filter((m) => !["__user__", "__system__"].includes(m.agentId)).map((m) => m.agentId))];
-  const agents = agentIds.map((id) => AGENTS.find((a) => a.id === id)).filter(Boolean);
+  const agents = agentIds.map((id) => roster.find((a) => a.id === id)).filter(Boolean);
 
   return (
     <div

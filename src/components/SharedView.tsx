@@ -2,15 +2,28 @@
 
 import { Message } from "./MessageBubble";
 import { Topic } from "../data/topics";
-import { AGENTS } from "../data/agents";
+import type { SharedPayload } from "./ShareModal";
+
+type SharedAgent = SharedPayload["roster"][number];
 
 interface SharedViewProps {
   topic: Topic | null;
   messages: Message[];
+  /** The sender's agents, carried in the link — never the local default cast. */
+  roster: SharedAgent[];
   onExit: () => void;
 }
 
-export default function SharedView({ topic, messages, onExit }: SharedViewProps) {
+/** Keeps a message visible even when its speaker is missing from the roster. */
+const UNKNOWN_AGENT: Omit<SharedAgent, "id"> = {
+  name: "Agent",
+  provider: "",
+  color: "#94a3b8",
+  emoji: "\u{1F916}",
+};
+
+export default function SharedView({ topic, messages, roster, onExit }: SharedViewProps) {
+  const lookup = (id: string): SharedAgent => roster.find((a) => a.id === id) ?? { id, ...UNKNOWN_AGENT };
   const agentIds = [...new Set(messages.map((m) => m.agentId).filter((id) => !["__user__", "__system__"].includes(id)))];
 
   return (
@@ -51,8 +64,7 @@ export default function SharedView({ topic, messages, onExit }: SharedViewProps)
           {/* Agent avatars */}
           <div className="flex items-center">
             {agentIds.slice(0, 5).map((id, i) => {
-              const agent = AGENTS.find((a) => a.id === id);
-              if (!agent) return null;
+              const agent = lookup(id);
               return (
                 <div
                   key={id}
@@ -116,8 +128,7 @@ export default function SharedView({ topic, messages, onExit }: SharedViewProps)
             );
           }
 
-          const agent = AGENTS.find((a) => a.id === msg.agentId);
-          if (!agent) return null;
+          const agent = lookup(msg.agentId);
           const timeStr = msg.timestamp.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
           return (
@@ -133,9 +144,11 @@ export default function SharedView({ topic, messages, onExit }: SharedViewProps)
                   <span className="text-base font-semibold" style={{ color: agent.color, fontFamily: "'Outfit', sans-serif" }}>
                     {agent.name}
                   </span>
-                  <span className="text-sm px-1.5 py-0.5 rounded" style={{ background: `${agent.color}15`, color: agent.color, fontFamily: "'JetBrains Mono', monospace", fontSize: 11 }}>
-                    {agent.provider}
-                  </span>
+                  {agent.provider && (
+                    <span className="text-sm px-1.5 py-0.5 rounded" style={{ background: `${agent.color}15`, color: agent.color, fontFamily: "'JetBrains Mono', monospace", fontSize: 11 }}>
+                      {agent.provider}
+                    </span>
+                  )}
                   <span className="text-sm" style={{ color: "var(--muted-foreground)", fontFamily: "'JetBrains Mono', monospace", fontSize: 12 }}>
                     {timeStr}
                   </span>
