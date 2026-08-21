@@ -114,7 +114,7 @@ export default function MessageBubble({
             }}
           >
             <span style={{ color: replyToAgent.color }}>{replyToAgent.name}: </span>
-            {replyToText.slice(0, 80)}…
+            {replyToText.length > 80 ? `${replyToText.slice(0, 80)}…` : replyToText}
           </div>
         )}
 

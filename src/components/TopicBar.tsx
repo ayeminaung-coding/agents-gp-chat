@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useRef, useEffect } from "react";
 import { Topic, RANDOM_TOPICS, getRandomTopic } from "../data/topics";
 
 export interface PanelVisibility {
@@ -25,6 +25,27 @@ export default function TopicBar({ currentTopic, isRunning, onStart, onStop, onN
   const [showPicker, setShowPicker] = useState(false);
   const [customTopic, setCustomTopic] = useState("");
   const [selectedCategory, setSelectedCategory] = useState("All");
+  const barRef = useRef<HTMLDivElement>(null);
+
+  // A dropdown that only its own toggle can dismiss traps the user: clicking
+  // anywhere else, or pressing Escape, should close it too.
+  useEffect(() => {
+    if (!showPicker) return;
+    function onPointerDown(e: PointerEvent) {
+      if (barRef.current && !barRef.current.contains(e.target as Node)) {
+        setShowPicker(false);
+      }
+    }
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") setShowPicker(false);
+    }
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [showPicker]);
 
   const filteredTopics =
     selectedCategory === "All"
@@ -55,7 +76,7 @@ export default function TopicBar({ currentTopic, isRunning, onStart, onStop, onN
   }
 
   return (
-    <div className="relative">
+    <div className="relative" ref={barRef}>
       {/* Main bar */}
       <div
         className="flex items-center gap-2 px-3 py-2.5 border-b sm:gap-3 sm:px-4 sm:py-3"

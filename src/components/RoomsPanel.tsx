@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { Room } from "../App";
+import { useHasHover } from "../hooks/useBreakpoint";
 
 interface RoomsPanelProps {
   rooms: Room[];
@@ -26,8 +27,17 @@ export default function RoomsPanel({
 }: RoomsPanelProps) {
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+  const hasHover = useHasHover();
 
   const liveCount = rooms.filter((r) => r.isRunning).length;
+
+  // A stray tap on the bin should not leave a live Confirm button behind.
+  function askDelete(roomId: string) {
+    setConfirmDelete(roomId);
+    window.setTimeout(() => {
+      setConfirmDelete((current) => (current === roomId ? null : current));
+    }, 4000);
+  }
 
   return (
     <aside
@@ -159,8 +169,9 @@ export default function RoomsPanel({
                 </div>
               </button>
 
-              {/* Room controls (on hover) */}
-              {(isHovered || isActive) && (
+              {/* Room controls — hover-revealed with a pointer, always visible
+                  on touch where hover never fires. */}
+              {(isHovered || isActive || !hasHover) && (
                 <div
                   className="flex items-center gap-1 px-2 pb-2"
                   onClick={(e) => e.stopPropagation()}
@@ -200,7 +211,7 @@ export default function RoomsPanel({
                     </button>
                   ) : (
                     <button
-                      onClick={() => setConfirmDelete(room.id)}
+                      onClick={() => askDelete(room.id)}
                       className="flex items-center justify-center rounded px-1.5 py-0.5 text-sm transition-all hover:opacity-80"
                       style={{ background: "var(--secondary)", color: "var(--muted-foreground)", border: "1px solid var(--border)", cursor: "pointer", fontFamily: "'JetBrains Mono', monospace", fontSize: 12 }}
                       title="Delete room"
