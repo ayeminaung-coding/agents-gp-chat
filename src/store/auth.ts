@@ -17,6 +17,18 @@ type Result<T = undefined> = T extends undefined
   ? { ok: true } | { ok: false; error: string }
   : { ok: true; user: User } | { ok: false; error: string };
 
+/**
+ * Sign-up has a third outcome the two-way `Result` cannot carry: the account
+ * exists but is unconfirmed, so the UI must collect the emailed PIN before
+ * anyone is signed in.
+ */
+export type RegisterResult =
+  | { ok: true; user: User }
+  | { ok: "pending"; email: string }
+  | { ok: false; error: string };
+
+export type OAuthProvider = "google" | "github";
+
 function describe(error: unknown, fallback: string): string {
   if (error && typeof error === "object" && "message" in error) {
     return String((error as { message: unknown }).message);
@@ -75,24 +87,87 @@ export async function register(
   email: string,
   password: string,
   avatar = "🧑‍💻"
-): Promise<Result<User>> {
+): Promise<RegisterResult> {
   if (password.length < 6) {
     return { ok: false, error: "Password must be at least 6 characters." };
   }
+  // Verifying the PIN has to name the same address the code was minted for,
+  // so normalize once here and hand that exact string back to the caller.
+  const normalizedEmail = email.trim().toLowerCase();
   try {
     const supabase = supabaseBrowser();
     const { data, error } = await supabase.auth.signUp({
-      email: email.trim().toLowerCase(),
+      email: normalizedEmail,
       password,
       options: { data: { name: name.trim(), avatar } },
     });
     if (error) return { ok: false, error: error.message };
     if (!data.user) return { ok: false, error: "Sign-up failed. Please try again." };
-    // With email confirmation enabled, signUp returns a user but no session.
-    if (!data.session) {
-      return { ok: false, error: "Check your inbox to confirm your email, then sign in." };
-    }
+    // With email confirmation enabled, signUp returns a user but no session —
+    // the account is real, it just needs the PIN before it can be used.
+    if (!data.session) return { ok: "pending", email: normalizedEmail };
     return { ok: true, user: await hydrate(data.user) };
+  } catch (err) {
+    return { ok: false, error: describe(err, "Could not reach Supabase.") };
+  }
+}
+
+/** Confirms a fresh sign-up with the 6-digit PIN from the confirmation email. */
+export async function verifySignupOtp(email: string, token: string): Promise<Result<User>> {
+  // People paste the code with spaces around (or inside) it; reject only what
+  // Supabase would reject anyway, and do it without a round trip.
+  const code = token.replace(/\s/g, "");
+  if (!/^\d{6}$/.test(code)) {
+    return { ok: false, error: "Enter the 6-digit code from your email." };
+  }
+  try {
+    const supabase = supabaseBrowser();
+    const { data, error } = await supabase.auth.verifyOtp({
+      email: email.trim().toLowerCase(),
+      token: code,
+      type: "signup",
+    });
+    if (error) return { ok: false, error: error.message };
+    if (!data.user) return { ok: false, error: "That code did not work. Request a new one." };
+    return { ok: true, user: await hydrate(data.user) };
+  } catch (err) {
+    return { ok: false, error: describe(err, "Could not reach Supabase.") };
+  }
+}
+
+/** Mails a new confirmation PIN, invalidating the previous one. */
+export async function resendSignupOtp(email: string): Promise<Result> {
+  try {
+    const supabase = supabaseBrowser();
+    const { error } = await supabase.auth.resend({
+      type: "signup",
+      email: email.trim().toLowerCase(),
+    });
+    if (error) return { ok: false, error: error.message };
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: describe(err, "Could not reach Supabase.") };
+  }
+}
+
+/**
+ * Starts an OAuth hand-off. On success the browser leaves for the provider,
+ * so `{ ok: true }` only ever lands in the gap before navigation.
+ *
+ * `@supabase/ssr`'s browser client runs the PKCE flow and stores the code
+ * verifier in a cookie rather than in this tab's memory. That cookie is what
+ * lets `/auth/callback` — a different execution context entirely — finish the
+ * exchange server-side and write the session cookies itself.
+ */
+export async function signInWithProvider(provider: OAuthProvider): Promise<Result> {
+  try {
+    const supabase = supabaseBrowser();
+    const { error } = await supabase.auth.signInWithOAuth({
+      provider,
+      options: { redirectTo: `${window.location.origin}/auth/callback` },
+    });
+    if (error) return { ok: false, error: error.message };
+    return { ok: true };
   } catch (err) {
     return { ok: false, error: describe(err, "Could not reach Supabase.") };
   }
