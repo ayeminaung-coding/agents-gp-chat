@@ -51,13 +51,69 @@ Every table is protected by row level security keyed on `auth.uid()`.
 handler that resolves the id with the service role, so the ten-character id is
 the only thing that reaches a snapshot.
 
-## 3. Email confirmation (optional)
+## 3. Sign-up confirmation (PIN)
 
-By default Supabase emails a confirmation link on sign-up, and the app will
-say so rather than signing you straight in. To skip it while developing, turn
-off **Authentication → Sign In / Providers → Confirm email**.
+Confirmation is on by default, and the app asks for a 6-digit code rather
+than telling you to click a link. To make the confirmation email carry that
+code, edit **Authentication → Emails → Confirm signup** in the Supabase
+dashboard and swap `{{ .ConfirmationURL }}` for `{{ .Token }}`:
 
-## 4. Provider keys
+```html
+<h2>Confirm your signup</h2>
+<p>Enter this code in AgentChat:</p>
+<p><strong>{{ .Token }}</strong></p>
+```
+
+Both work at once — Supabase mints the token and the link from the same
+signup, so leaving the template untouched still sends a working link while
+the app asks for a PIN. That's the confusing half-state to avoid: edit the
+template so the email matches what the app actually asks for.
+
+Token validity is controlled by **Authentication → Sign In / Providers →
+Email OTP Expiration**.
+
+Turning **Confirm email** off skips the PIN screen entirely; the app signs
+you straight in. Useful while developing.
+
+## 4. OAuth (Google and GitHub)
+
+The callback URL to register with each provider is Supabase's own:
+
+```
+https://<project-ref>.supabase.co/auth/v1/callback
+```
+
+A common mistake is registering the app's `/auth/callback` there instead —
+that route is where Supabase sends the browser back *after* it handles the
+provider callback, not where the provider should redirect to.
+
+**Google**: in Google Cloud Console → APIs & Services → Credentials, create
+an OAuth client ID (Web application), add the Supabase callback above as an
+authorized redirect URI, then paste the client ID and secret into
+**Authentication → Sign In / Providers → Google** and enable it.
+
+**GitHub**: in Settings → Developer settings → OAuth Apps → New OAuth App,
+set the homepage to `http://localhost:3000` and the authorization callback
+to the Supabase callback URL above; paste the client ID and secret into
+**Authentication → Sign In / Providers → GitHub** and enable it.
+
+Either way, **Authentication → URL Configuration** needs
+`http://localhost:3000` as Site URL and `http://localhost:3000/**` in
+Redirect URLs, or the callback bounces.
+
+A GitHub account with a private email may arrive without one; the profile
+trigger falls back through `name` → `full_name` → `user_name` → the email
+local-part → `Member`, so a private-email GitHub account still gets a
+usable display name from its username.
+
+OAuth users get the default emoji avatar like everyone else, and can change
+it in Settings.
+
+The Google and GitHub buttons appear on both tabs regardless of whether
+either provider is enabled in Supabase — a disabled provider returns an
+error when clicked rather than being hidden.
+
+## 5. Provider keys
 
 Start the app, sign up, then open **Settings → Providers** and paste an
 [OpenRouter](https://openrouter.ai/keys) key. One OpenRouter key covers all six
