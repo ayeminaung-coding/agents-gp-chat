@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useRef, useCallback, useMemo } from "react";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname } from "next/navigation";
 import { AGENTS, Agent } from "./data/agents";
 import { Topic } from "./data/topics";
 import Sidebar from "./components/Sidebar";
@@ -113,7 +113,6 @@ async function createRoom(topic: Topic | null = null): Promise<Room | null> {
 type SharedData = ReturnType<typeof decodeShare>;
 
 export default function App({ initialRoomId }: { initialRoomId?: string }) {
-  const router = useRouter();
   const pathname = usePathname();
   // Browser-only state must be read after mount, never during render — reading
   // window/localStorage while rendering desyncs the server-prerendered HTML
@@ -204,10 +203,37 @@ export default function App({ initialRoomId }: { initialRoomId?: string }) {
 
   const activeRoom = rooms.find((r) => r.id === activeRoomId) ?? null;
 
+  // The room id currently in the URL, when the app is mounted under
+  // /room/[id]. Null on "/" — there the latest room is opened silently.
+  const pathRoomId = useMemo(() => {
+    const match = pathname?.match(/^\/room\/([^/]+)/);
+    return match ? decodeURIComponent(match[1]) : null;
+  }, [pathname]);
+
+  // Every room change goes through here so the URL always names the room the
+  // user is looking at; back/forward then walks their room history. The URL
+  // is updated through the native history API on purpose: routing through
+  // next/router swaps the page component and remounts the whole app on every
+  // switch, refetching rooms and dropping scroll and streaming state.
+  const navigateToRoom = useCallback((roomId: string | null) => {
+    setActiveRoomId(roomId);
+    const url = roomId ? `/room/${roomId}` : "/";
+    // Re-clicking the room already open must not stack a duplicate entry,
+    // or Back looks broken until it has walked off all of them.
+    if (window.location.pathname === url) return;
+    window.history.pushState(null, "", url);
+  }, []);
+
   // Personas labelled with the model each is currently bound to. Everything
   // downstream — bubbles, sidebar, prompts, @-addressing — uses this, so a
   // displayed name can never drift from the model behind it.
   const agents = useMemo(() => resolveDisplayAgents(providers, bindings), [providers, bindings]);
+
+  // Read inside the loader below: that effect must not re-run when the URL
+  // changes (it would refetch everything and reset live room state), but it
+  // still needs the id the URL names when its fetch resolves.
+  const pathRoomIdRef = useRef<string | null>(null);
+  pathRoomIdRef.current = pathRoomId ?? initialRoomId ?? null;
 
   useEffect(() => {
     roomsRef.current = rooms;
@@ -224,6 +250,12 @@ export default function App({ initialRoomId }: { initialRoomId?: string }) {
       setProviders([]);
       setRooms([]);
       setActiveRoomId(null);
+      // Signing out (or the session dropping) leaves a room URL that no
+      // longer belongs to anyone — send it home. Only once auth has actually
+      // resolved as signed out though: while the session is still being read
+      // `user` is null too, and redirecting then bounces /room/x back to "/"
+      // and forth forever.
+      if (mounted && pathRoomIdRef.current) window.history.replaceState(null, "", "/");
       return;
     }
     fetchProviders().then(setProviders);
@@ -231,9 +263,43 @@ export default function App({ initialRoomId }: { initialRoomId?: string }) {
     loadRooms().then((stored) => {
       const restored: Room[] = stored.map((r) => ({ ...r, isRunning: false, unread: 0 }));
       setRooms(restored);
-      setActiveRoomId((current) => current ?? restored[restored.length - 1]?.id ?? null);
+      // A deep link wins over "last room", but only if the room exists and is
+      // owned by this user — RLS makes a foreign id come back as nothing.
+      const deepLinked = pathRoomIdRef.current;
+      const wanted =
+        deepLinked && restored.some((r) => r.id === deepLinked)
+          ? deepLinked
+          : (restored[restored.length - 1]?.id ?? null);
+      setActiveRoomId((current) => current ?? wanted);
+      // A dead deep link (deleted room, someone else's id) rewrites itself to
+      // a room the user can actually see instead of showing an empty shell.
+      if (deepLinked && !restored.some((r) => r.id === deepLinked)) {
+        window.history.replaceState(null, "", wanted ? `/room/${wanted}` : "/");
+      } else if (!deepLinked && wanted) {
+        // Opened on "/": canonicalise to the room's own URL.
+        window.history.replaceState(null, "", `/room/${wanted}`);
+      }
     });
-  }, [user?.id]);
+    // Deliberately keyed on the user alone: this loads a signed-in user's
+    // world once. Re-running it on every URL change would refetch providers
+    // and rooms on each room click and wipe isRunning/unread on rooms whose
+    // debate is still streaming.
+  }, [user?.id, mounted]);
+
+  // Back/forward navigation between /room/a and /room/b must move the chat
+  // even though App stays mounted — follow the URL when it names a real room.
+  useEffect(() => {
+    if (!mounted || !user?.id || pathRoomId === activeRoomId) return;
+    if (pathRoomId && roomsRef.current.some((r) => r.id === pathRoomId)) {
+      setActiveRoomId(pathRoomId);
+      return;
+    }
+    // Back onto "/" or onto a room deleted since that entry was pushed: the
+    // chat can't follow, so move the URL to the room actually on screen
+    // rather than leave the two disagreeing. replaceState, so Back still
+    // walks past this entry to the one before it.
+    if (activeRoomId) window.history.replaceState(null, "", `/room/${activeRoomId}`);
+  }, [mounted, user?.id, pathRoomId, activeRoomId]);
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -599,7 +665,7 @@ export default function App({ initialRoomId }: { initialRoomId?: string }) {
     const room = await createRoom(null);
     if (!room) return;
     setRooms((prev) => [...prev, room]);
-    setActiveRoomId(room.id);
+    navigateToRoom(room.id);
   }
 
   async function handleStartTopic(topic: Topic) {
@@ -615,18 +681,18 @@ export default function App({ initialRoomId }: { initialRoomId?: string }) {
     const room = await createRoom(topic);
     if (!room) return;
     setRooms((prev) => [...prev, room]);
-    setActiveRoomId(room.id);
+    navigateToRoom(room.id);
     startDebateInRoom(room);
   }
 
   function handleDeleteRoom(roomId: string) {
     stopRoom(roomId);
     void deleteRoomRow(roomId);
-    setRooms((prev) => {
-      const next = prev.filter((r) => r.id !== roomId);
-      if (activeRoomId === roomId) setActiveRoomId(next.length > 0 ? next[next.length - 1].id : null);
-      return next;
-    });
+    setRooms((prev) => prev.filter((r) => r.id !== roomId));
+    if (activeRoomId === roomId) {
+      const remaining = roomsRef.current.filter((r) => r.id !== roomId);
+      navigateToRoom(remaining[remaining.length - 1]?.id ?? null);
+    }
   }
 
   /**
@@ -821,7 +887,7 @@ export default function App({ initialRoomId }: { initialRoomId?: string }) {
 
   // Picking a room on a phone should get the drawer out of the way.
   function handleSelectRoom(roomId: string) {
-    setActiveRoomId(roomId);
+    navigateToRoom(roomId);
     if (!isDocked("rooms")) setPanels((p) => ({ ...p, rooms: false }));
   }
 

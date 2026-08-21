@@ -114,7 +114,7 @@ export default function ShareModal({ topic, messages, roster, roomId, onClose }:
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4"
+      className="fixed inset-0 z-[var(--z-modal)] flex items-center justify-center p-4"
       style={{ background: "rgba(0,0,0,0.75)", backdropFilter: "blur(8px)" }}
       onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
     >
@@ -148,7 +148,7 @@ export default function ShareModal({ topic, messages, roster, roomId, onClose }:
               <div className="text-sm mb-1" style={{ color: "var(--muted-foreground)", fontFamily: MONO, fontSize: 11 }}>
                 TOPIC
               </div>
-              <div className="text-base font-medium" style={{ color: "var(--foreground)", fontFamily: "'Fraunces', serif", fontStyle: "italic" }}>
+              <div className="text-base font-medium break-words" style={{ color: "var(--foreground)", fontFamily: "'Fraunces', serif", fontStyle: "italic" }}>
                 {topic.title}
               </div>
               <div className="flex items-center gap-2 mt-2 flex-wrap">

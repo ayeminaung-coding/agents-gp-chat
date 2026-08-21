@@ -37,7 +37,7 @@ export default function MobileDrawer({ open, side, label, onClose, children }: M
       <div
         onClick={onClose}
         aria-hidden="true"
-        className={`fixed inset-0 z-40 transition-opacity duration-200 ${
+        className={`fixed inset-0 z-[var(--z-drawer-backdrop)] transition-opacity duration-200 ${
           open ? "opacity-100" : "pointer-events-none opacity-0"
         }`}
         style={{ background: "rgba(0,0,0,0.6)", backdropFilter: "blur(2px)" }}
@@ -50,7 +50,7 @@ export default function MobileDrawer({ open, side, label, onClose, children }: M
         aria-modal="true"
         aria-label={label}
         inert={!open}
-        className={`drawer-panel fixed inset-y-0 z-50 flex w-[min(85vw,300px)] max-w-[300px] ${
+        className={`drawer-panel fixed inset-y-0 z-[var(--z-drawer)] flex w-[min(85vw,300px)] max-w-[300px] ${
           side === "left" ? "left-0" : "right-0"
         } ${open ? "translate-x-0" : hidden}`}
         style={{ background: "var(--background)" }}

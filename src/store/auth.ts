@@ -196,6 +196,21 @@ export async function logout() {
   }
 }
 
+/**
+ * Deletes the account and all of its data server-side, then signs the
+ * (now nonexistent) user out locally.
+ */
+export async function deleteAccount(): Promise<Result> {
+  try {
+    const res = await fetch("/api/account", { method: "DELETE" });
+    const json = await res.json().catch(() => ({}) as { error?: string });
+    if (!res.ok) return { ok: false, error: json.error || "Could not delete the account." };
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: describe(err, "Could not reach Supabase.") };
+  }
+}
+
 export async function updateProfile(
   userId: string,
   updates: Partial<Pick<User, "name" | "avatar" | "email">>

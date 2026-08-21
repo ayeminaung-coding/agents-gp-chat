@@ -210,7 +210,10 @@ export default function TopicBar({ currentTopic, isRunning, onStart, onStop, onN
           {/* Share — icon only */}
           {hasMessages && (
             <button
-              onClick={onShare}
+              // This button is inside barRef, so the outside-pointerdown
+              // handler never fires for it and the picker would stay open
+              // underneath the modal.
+              onClick={() => { setShowPicker(false); onShare(); }}
               title="Share chat history"
               aria-label="Share chat history"
               className="flex flex-shrink-0 items-center justify-center rounded-lg transition-all hover:bg-white/10"
@@ -257,7 +260,7 @@ export default function TopicBar({ currentTopic, isRunning, onStart, onStop, onN
       {/* Topic picker dropdown */}
       {showPicker && (
         <div
-          className="absolute top-full right-0 left-2 z-50 rounded-xl shadow-2xl overflow-hidden sm:left-auto sm:w-[480px]"
+          className="absolute top-full right-0 left-2 z-[var(--z-dropdown)] rounded-xl shadow-2xl overflow-hidden sm:left-auto sm:w-[480px]"
           style={{
             // Never wider than the viewport, never wider than it needs to be.
             maxWidth: "calc(100vw - 1rem)",

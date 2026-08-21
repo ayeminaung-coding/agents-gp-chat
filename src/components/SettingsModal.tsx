@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback, useRef } from "react";
-import { User, updateProfile, changePassword, logout, AVATAR_OPTIONS } from "../store/auth";
+import { User, updateProfile, changePassword, deleteAccount, AVATAR_OPTIONS } from "../store/auth";
 import {
   Provider,
   ProviderModel,
@@ -171,7 +171,7 @@ export default function SettingsModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-0 sm:p-4"
+      className="fixed inset-0 z-[var(--z-modal)] flex items-center justify-center p-0 sm:p-4"
       style={{ background: "rgba(0,0,0,0.8)", backdropFilter: "blur(8px)" }}
       onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
     >
@@ -244,7 +244,7 @@ export default function SettingsModal({
           {tab === "profile" && <ProfileTab user={user} onUserUpdate={onUserUpdate} />}
           {tab === "providers" && <ProvidersTab />}
           {tab === "models" && showModels && <ModelsTab />}
-          {tab === "account" && <SecurityTab user={user} />}
+          {tab === "account" && <SecurityTab user={user} onLogout={onLogout} onClose={onClose} />}
 
           {/* The rail's sign-out is hidden below md, so the tab strip layout
               needs its own. */}
@@ -1123,12 +1123,16 @@ function Hint({ children, bad }: { children: React.ReactNode; bad?: boolean }) {
 }
 
 /* ── Security Tab ── */
-function SecurityTab({ user }: { user: User }) {
+function SecurityTab({ user, onLogout, onClose }: { user: User; onLogout: () => void; onClose: () => void }) {
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
   const [confirm, setConfirm] = useState("");
   const [msg, setMsg] = useState("");
   const [saving, setSaving] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const [confirmText, setConfirmText] = useState("");
+  const [deleting, setDeleting] = useState(false);
+  const [deleteMsg, setDeleteMsg] = useState("");
 
   async function handleChange(e: React.FormEvent) {
     e.preventDefault();
@@ -1140,6 +1144,16 @@ function SecurityTab({ user }: { user: User }) {
     if (!res.ok) { setMsg(res.error); return; }
     setMsg("Password updated successfully.");
     setCurrent(""); setNext(""); setConfirm("");
+  }
+
+  async function handleDelete() {
+    setDeleting(true);
+    setDeleteMsg("");
+    const res = await deleteAccount();
+    setDeleting(false);
+    if (!res.ok) { setDeleteMsg(res.error); return; }
+    onLogout();
+    onClose();
   }
 
   return (
@@ -1193,6 +1207,54 @@ function SecurityTab({ user }: { user: User }) {
           {saving ? "Saving…" : "Update Password"}
         </button>
       </form>
+
+      <div className="mt-6 mb-6 rounded-xl p-4" style={{ background: "#f43f5e0d", border: "1px solid #f43f5e30" }}>
+        <div className="text-sm mb-1" style={{ color: "#f43f5e", fontFamily: "'JetBrains Mono', monospace", fontSize: 12 }}>DANGER ZONE</div>
+        <p className="text-sm mt-2 mb-3" style={{ color: "var(--muted-foreground)", fontFamily: "'Outfit', sans-serif", fontSize: 13 }}>
+          Deleting your account permanently removes your profile, all rooms and messages, provider keys, and share links. This cannot be undone.
+        </p>
+        {!confirming ? (
+          <button
+            onClick={() => setConfirming(true)}
+            className="w-full rounded-lg py-2 text-sm font-medium transition-all hover:opacity-80"
+            style={{ background: "#f43f5e18", color: "#f43f5e", border: "1px solid #f43f5e30", cursor: "pointer", fontFamily: "'Outfit', sans-serif" }}
+          >
+            Delete Account…
+          </button>
+        ) : (
+          <div className="space-y-3">
+            <input
+              value={confirmText}
+              onChange={(e) => setConfirmText(e.target.value)}
+              placeholder="Type DELETE to confirm"
+              className="w-full rounded-lg px-3 py-2.5 text-base outline-none"
+              style={{ background: "var(--background)", border: "1px solid var(--border)", color: "var(--foreground)", fontFamily: "'Outfit', sans-serif" }}
+            />
+            <div className="flex gap-2">
+              <button
+                onClick={() => { setConfirming(false); setConfirmText(""); setDeleteMsg(""); }}
+                className="flex-1 rounded-lg py-2 text-sm font-medium transition-all hover:opacity-80"
+                style={{ background: "var(--muted)", color: "var(--foreground)", border: "1px solid var(--border)", cursor: "pointer", fontFamily: "'Outfit', sans-serif" }}
+              >
+                Cancel
+              </button>
+              <button
+                onClick={() => void handleDelete()}
+                disabled={confirmText !== "DELETE" || deleting}
+                className="flex-1 rounded-lg py-2 text-sm font-medium transition-all"
+                style={{ background: "#f43f5e", color: "#fff", border: "none", cursor: confirmText === "DELETE" && !deleting ? "pointer" : "not-allowed", opacity: confirmText === "DELETE" && !deleting ? 1 : 0.5, fontFamily: "'Outfit', sans-serif" }}
+              >
+                {deleting ? "Deleting…" : "Permanently Delete"}
+              </button>
+            </div>
+          </div>
+        )}
+        {deleteMsg && (
+          <div className="rounded-lg px-3 py-2 text-sm mt-3" style={{ background: "#f43f5e18", color: "#f43f5e", fontFamily: "'Outfit', sans-serif" }}>
+            {deleteMsg}
+          </div>
+        )}
+      </div>
     </div>
   );
 }

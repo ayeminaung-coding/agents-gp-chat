@@ -37,6 +37,14 @@
   --border: #1e1c3a;
   --ring: #7c3aed;
   --radius: 8px;
+
+  /* Overlay layers. These must stay distinct: when two overlays share a
+     z-index in the same stacking context the winner is decided by DOM order,
+     which is how the topic picker ended up painting over the share modal. */
+  --z-dropdown: 50;   /* anchored to something on the page */
+  --z-drawer-backdrop: 59;
+  --z-drawer: 60;     /* slides over the page */
+  --z-modal: 100;     /* owns the screen until dismissed */
 }
 
 * {
@@ -62,6 +70,12 @@ body {
   /* Stop iOS from inflating text when a phone is turned sideways. */
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
+  /* Every italic here is Fraunces, which ships a real italic face. Scripts
+     Fraunces does not cover (Burmese, CJK, ...) fall back to a face with no
+     italic, and the synthesised shear pushes glyphs past their advance box —
+     visible as text spilling out of the topic cards. Weight synthesis is
+     still fine, so only the style longhand is switched off. */
+  font-synthesis-style: none;
 }
 
 /* Scrollbar styling */
