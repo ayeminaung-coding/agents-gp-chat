@@ -49,13 +49,14 @@ async function fetchLiveModels(
         isReasoning: m.isReasoning,
         isFree: m.isFree,
         isGated: m.isGated,
-        // A freshly listed model defaults to on when the provider had no
-        // catalogue yet, so the picker is usable straight after a sync. A
-        // gated model is excluded however cheap it looks — it is free and
-        // near the top of Mistral's catalogue, and it 403s.
+        // Anything the provider serves at zero cost defaults to on, whether or
+        // not the catalogue already had entries and whether or not it is
+        // gated: a free model is never held back from the picker. An explicit
+        // choice already made for this model still wins, so a sync never
+        // re-enables something that was deliberately turned off.
         isEnabled:
           provider.models.find((existing) => existing.id === m.id)?.isEnabled ??
-          (provider.models.length === 0 && (m.isFree ?? false) && !m.isGated),
+          (m.isFree ?? false),
       })
     );
     return { ok: true, models, verified: json.verified !== false };

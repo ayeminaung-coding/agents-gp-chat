@@ -9,7 +9,14 @@ export interface ProviderModel {
   isReasoning?: boolean;
   /** Listed by the provider at zero cost. */
   isFree?: boolean;
-  /** Listed, but refused until someone opts in with the provider directly. */
+  /**
+   * Listed, but refused until someone opts in with the provider directly.
+   *
+   * Gating no longer holds a model back: every free model ships enabled, so
+   * this is a label on the picker rather than a reason to hide one. A gated
+   * model fails at the first call with the provider's own explanation, which
+   * `explainFailure` turns into the opt-in instructions.
+   */
   isGated?: boolean;
 }
 
@@ -55,9 +62,9 @@ export const DEFAULT_PROVIDERS: Omit<Provider, "hasKey" | "lastFour" | "hasServe
       { id: "poolside/laguna-s-2.1:free", name: "Laguna S 2.1", contextWindow: 262144, isEnabled: true, isFree: true, isReasoning: true },
       { id: "dots-studio/dots-3-note-preview:free", name: "Dots3-Note", contextWindow: 512000, isEnabled: true, isFree: true, isReasoning: true },
       // A router rather than a model: it picks one of OpenRouter's free models
-      // per request. Useful as a spare debater, but two agents on it can land
-      // on the same model, so it is off by default.
-      { id: "openrouter/free", name: "Free (auto-routed)", contextWindow: 200000, isEnabled: false, isFree: true, isReasoning: true },
+      // per request. Two agents bound to it can land on the same model and
+      // argue with themselves — rebind one if that happens.
+      { id: "openrouter/free", name: "Free (auto-routed)", contextWindow: 200000, isEnabled: true, isFree: true, isReasoning: true },
       // Paid — available to assign, off by default.
       { id: "openai/gpt-5.6-terra", name: "GPT-5.6 Terra", contextWindow: 400000, isEnabled: false },
       { id: "anthropic/claude-sonnet-5", name: "Claude Sonnet 5", contextWindow: 200000, isEnabled: false },
@@ -78,7 +85,7 @@ export const DEFAULT_PROVIDERS: Omit<Provider, "hasKey" | "lastFour" | "hasServe
     models: [
       { id: "gemini-3.7-flash", name: "Gemini 3.7 Flash", contextWindow: 1048576, isEnabled: true, isFree: true, isReasoning: true },
       { id: "gemini-3.5-flash", name: "Gemini 3.5 Flash", contextWindow: 1048576, isEnabled: true, isFree: true, isReasoning: true },
-      { id: "gemini-3.5-flash-lite", name: "Gemini 3.5 Flash Lite", contextWindow: 1048576, isEnabled: false, isFree: true, isReasoning: true },
+      { id: "gemini-3.5-flash-lite", name: "Gemini 3.5 Flash Lite", contextWindow: 1048576, isEnabled: true, isFree: true, isReasoning: true },
     ],
   },
   {
@@ -93,8 +100,8 @@ export const DEFAULT_PROVIDERS: Omit<Provider, "hasKey" | "lastFour" | "hasServe
     color: "#f43f5e",
     icon: "🔬",
     // Zen's `/models` rows carry an id and nothing else — no pricing, no context
-    // window — so the free tier is recognised from the id suffix instead. These
-    // are the models opencode.ai/docs/zen lists at zero cost.
+    // window — so the free tier is recognised from the id suffix instead, which
+    // is also how a model Zen serves before documenting it can be listed here.
     models: [
       { id: "big-pickle", name: "Big Pickle", contextWindow: 0, isEnabled: true, isFree: true },
       { id: "nemotron-3-ultra-free", name: "Nemotron 3 Ultra", contextWindow: 0, isEnabled: true, isFree: true },
@@ -102,6 +109,13 @@ export const DEFAULT_PROVIDERS: Omit<Provider, "hasKey" | "lastFour" | "hasServe
       { id: "mimo-v2.5-free", name: "MiMo-V2.5", contextWindow: 0, isEnabled: true, isFree: true },
       { id: "hy3-free", name: "Hy3", contextWindow: 0, isEnabled: true, isFree: true },
       { id: "x-preview-f-free", name: "Ox Alpha", contextWindow: 0, isEnabled: true, isFree: true },
+      // Served by Zen's /models but not yet in its published pricing table.
+      { id: "deepseek-v4-flash-free", name: "DeepSeek V4 Flash", contextWindow: 0, isEnabled: true, isFree: true },
+      { id: "laguna-s-2.1-free", name: "Laguna S 2.1", contextWindow: 0, isEnabled: true, isFree: true },
+      // Free only in exchange for letting Meta train on the transcript, and it
+      // answers "Model is unavailable" until the account joins the contributor
+      // tier. Still on by default — see the note on `isGated`.
+      { id: "muse-spark-1.2-contributor-free", name: "Muse Spark 1.2", contextWindow: 0, isEnabled: true, isFree: true, isGated: true },
       // Billed — available to assign, off by default.
       { id: "claude-sonnet-5", name: "Claude Sonnet 5", contextWindow: 200000, isEnabled: false },
       { id: "claude-haiku-4-5", name: "Claude Haiku 4.5", contextWindow: 200000, isEnabled: false },
@@ -121,7 +135,7 @@ export const DEFAULT_PROVIDERS: Omit<Provider, "hasKey" | "lastFour" | "hasServe
     models: [
       { id: "openai/gpt-oss-120b", name: "GPT-OSS 120B", contextWindow: 131072, isEnabled: true, isFree: true, isReasoning: true },
       { id: "openai/gpt-oss-20b", name: "GPT-OSS 20B", contextWindow: 131072, isEnabled: true, isFree: true, isReasoning: true },
-      { id: "groq/compound-mini", name: "Compound Mini", contextWindow: 131072, isEnabled: false, isFree: true },
+      { id: "groq/compound-mini", name: "Compound Mini", contextWindow: 131072, isEnabled: true, isFree: true },
     ],
   },
   {
@@ -134,12 +148,12 @@ export const DEFAULT_PROVIDERS: Omit<Provider, "hasKey" | "lastFour" | "hasServe
     icon: "🌪️",
     // Mistral's free Experiment plan covers the whole standard catalogue,
     // rate-limited rather than billed. The Labs line is free too but 403s
-    // until an org admin enables it, so it is listed and left off.
+    // until an org admin enables it.
     models: [
       { id: "mistral-small-latest", name: "Mistral Small", contextWindow: 131072, isEnabled: true, isFree: true },
       { id: "mistral-medium-latest", name: "Mistral Medium", contextWindow: 131072, isEnabled: true, isFree: true },
-      { id: "magistral-medium-latest", name: "Magistral Medium", contextWindow: 40000, isEnabled: false, isFree: true, isReasoning: true },
-      { id: "labs-leanstral-2603", name: "Leanstral", contextWindow: 0, isEnabled: false, isFree: true, isGated: true },
+      { id: "magistral-medium-latest", name: "Magistral Medium", contextWindow: 40000, isEnabled: true, isFree: true, isReasoning: true },
+      { id: "labs-leanstral-2603", name: "Leanstral", contextWindow: 0, isEnabled: true, isFree: true, isGated: true },
     ],
   },
 ];
