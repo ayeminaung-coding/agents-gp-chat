@@ -10,18 +10,33 @@ import MessageBubble, { Message } from "./components/MessageBubble";
 import RoomsPanel from "./components/RoomsPanel";
 import AuthModal from "./components/AuthModal";
 import SettingsModal from "./components/SettingsModal";
-import ContextBar, { compactMessages, DEFAULT_LIMIT } from "./components/ContextBar";
+import ContextBar, { planCompaction, DEFAULT_LIMIT } from "./components/ContextBar";
 import ShareModal, { encodeShare, decodeShare } from "./components/ShareModal";
 import SharedView from "./components/SharedView";
-import { getCurrentUser, logout, User } from "./store/auth";
-import { estimateTokens, loadProviders, MODEL_CONTEXT_LIMITS, Provider } from "./store/providers";
-import { AgentBinding, loadBindings } from "./store/agent-config";
+import { getCurrentUser, logout, onAuthChange, User } from "./store/auth";
+import { SUPABASE_CONFIGURED } from "./lib/supabase/config";
+import { estimateTokens, fetchProviders, MODEL_CONTEXT_LIMITS, Provider } from "./store/providers";
+import { AgentBinding, fetchBindings, loadBindings } from "./store/agent-config";
+import {
+  clearRoomMessages,
+  compactRoomMessages,
+  createRoomRow,
+  deleteRoomRow,
+  finalizeMessage,
+  deleteMessageRow,
+  insertMessage,
+  loadRooms,
+  setMessagePinned,
+  setMessageReactions,
+  updateRoomRow,
+} from "./store/rooms";
 import {
   computeScores,
   countMessages,
-  fetchServerKeys,
+  TurnError,
   parseAddressee,
   resolveAgent,
+  resolveDisplayAgents,
   streamAgentTurn,
   SYSTEM_ID,
   USER_ID,
@@ -53,6 +68,13 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+/**
+ * Why an agent has not spoken yet. `reasoning` means the model is emitting
+ * private thinking tokens — it is working, not stuck. `retrying` means the
+ * provider said it was busy and we are waiting before asking again.
+ */
+export type TurnPhase = "waiting" | "reasoning" | "retrying";
+
 export interface Room {
   id: string;
   topic: Topic | null;
@@ -64,21 +86,24 @@ export interface Room {
   autoCompact: boolean;
 }
 
+/** Rounds an agent may lose to a congested provider before it sits out. */
+const MAX_BUSY_ROUNDS = 3;
+
+const PHASE_LABELS: Record<TurnPhase, string> = {
+  waiting: "thinking",
+  reasoning: "reasoning",
+  retrying: "waiting for a busy provider",
+};
+
 function emptyScores() {
   return Object.fromEntries(AGENTS.map((a) => [a.id, 0]));
 }
 
-function createRoom(topic: Topic | null = null): Room {
-  return {
-    id: `room-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-    topic,
-    messages: [],
-    isRunning: false,
-    createdAt: new Date(),
-    unread: 0,
-    contextLimit: DEFAULT_LIMIT,
-    autoCompact: true,
-  };
+/** Creates the room in Supabase and returns the persisted shape. */
+async function createRoom(topic: Topic | null = null): Promise<Room | null> {
+  const stored = await createRoomRow(topic, DEFAULT_LIMIT);
+  if (!stored) return null;
+  return { ...stored, isRunning: false, unread: 0 };
 }
 
 type SharedData = ReturnType<typeof decodeShare>;
@@ -96,7 +121,6 @@ export default function App() {
   // settings modal closes so edits take effect on the next turn.
   const [providers, setProviders] = useState<Provider[]>([]);
   const [bindings, setBindings] = useState<Record<string, AgentBinding>>({});
-  const [serverKeys, setServerKeys] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     try {
@@ -109,11 +133,14 @@ export default function App() {
     } catch {
       /* malformed share payload — fall through to the normal app */
     }
-    setUser(getCurrentUser());
-    setProviders(loadProviders());
+    getCurrentUser().then((current) => {
+      setUser(current);
+      setMounted(true);
+    });
     setBindings(loadBindings());
-    fetchServerKeys().then(setServerKeys);
-    setMounted(true);
+
+    // Keeps this tab in step when the session changes anywhere else.
+    return onAuthChange(setUser);
   }, []);
 
   const [showSettings, setShowSettings] = useState(false);
@@ -122,7 +149,10 @@ export default function App() {
 
   const [rooms, setRooms] = useState<Room[]>([]);
   const [activeRoomId, setActiveRoomId] = useState<string | null>(null);
-  const [typingAgents, setTypingAgents] = useState<Set<string>>(new Set());
+  // agentId → what the agent is doing while it has not spoken yet. Reasoning
+  // models can be quiet for a long time; saying which it is stops a live turn
+  // from looking like a hung one.
+  const [typingAgents, setTypingAgents] = useState<Map<string, TurnPhase>>(new Map());
   const [activeAgents, setActiveAgents] = useState<Set<string>>(
     new Set(AGENTS.map((a) => a.id))
   );
@@ -135,17 +165,43 @@ export default function App() {
   // The debate loop reads history between turns, long after the closure that
   // started it captured `rooms` — a ref keeps it looking at current state.
   const roomsRef = useRef<Room[]>([]);
-  const configRef = useRef({ providers, bindings, serverKeys });
+  // Compaction is async; this stops a re-render starting a second one over the
+  // same messages and writing two summaries.
+  const compactingRef = useRef<Set<string>>(new Set());
+  const configRef = useRef({ providers, bindings });
 
   const activeRoom = rooms.find((r) => r.id === activeRoomId) ?? null;
+
+  // Personas labelled with the model each is currently bound to. Everything
+  // downstream — bubbles, sidebar, prompts, @-addressing — uses this, so a
+  // displayed name can never drift from the model behind it.
+  const agents = useMemo(() => resolveDisplayAgents(providers, bindings), [providers, bindings]);
 
   useEffect(() => {
     roomsRef.current = rooms;
   }, [rooms]);
 
   useEffect(() => {
-    configRef.current = { providers, bindings, serverKeys };
-  }, [providers, bindings, serverKeys]);
+    configRef.current = { providers, bindings };
+  }, [providers, bindings]);
+
+  // Providers and rooms live in Supabase, so they can only be read once there
+  // is a user — and must be dropped from memory the moment there isn't.
+  useEffect(() => {
+    if (!user) {
+      setProviders([]);
+      setRooms([]);
+      setActiveRoomId(null);
+      return;
+    }
+    fetchProviders().then(setProviders);
+    fetchBindings().then(setBindings);
+    loadRooms().then((stored) => {
+      const restored: Room[] = stored.map((r) => ({ ...r, isRunning: false, unread: 0 }));
+      setRooms(restored);
+      setActiveRoomId((current) => current ?? restored[restored.length - 1]?.id ?? null);
+    });
+  }, [user?.id]);
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -163,7 +219,7 @@ export default function App() {
     if (!activeRoom || !activeRoom.autoCompact) return;
     const used = activeRoom.messages.reduce((s, m) => s + estimateTokens(m.text), 0);
     if (used / activeRoom.contextLimit > 0.85) {
-      handleCompactRoom(activeRoom.id);
+      void handleCompactRoom(activeRoom.id);
     }
   }, [activeRoom?.messages.length]);
 
@@ -184,10 +240,26 @@ export default function App() {
     setRooms((prev) => prev.map((r) => (r.id === roomId ? updater(r) : r)));
   }
 
-  function handleCompactRoom(roomId: string) {
-    setRooms((prev) =>
-      prev.map((r) => (r.id === roomId ? { ...r, messages: compactMessages(r.messages) } : r))
-    );
+  /**
+   * Compaction shrinks what is sent to the models. In the database nothing is
+   * deleted: the replaced messages are marked as superseded by the summary.
+   */
+  async function handleCompactRoom(roomId: string) {
+    if (compactingRef.current.has(roomId)) return;
+    const room = roomsRef.current.find((r) => r.id === roomId);
+    if (!room) return;
+
+    const plan = planCompaction(room.messages);
+    if (!plan) return;
+
+    compactingRef.current.add(roomId);
+    try {
+      const summaryMsg = await compactRoomMessages(roomId, plan.summary, plan.supersededIds);
+      if (!summaryMsg) return;
+      updateRoom(roomId, (r) => ({ ...r, messages: [summaryMsg, ...plan.recent] }));
+    } finally {
+      compactingRef.current.delete(roomId);
+    }
   }
 
   function appendMessage(roomId: string, msg: Message) {
@@ -212,9 +284,10 @@ export default function App() {
     );
   }
 
-  function postSystemMessage(roomId: string, text: string) {
+  async function postSystemMessage(roomId: string, text: string) {
+    const id = (await insertMessage(roomId, { agentId: SYSTEM_ID, text })) ?? newId();
     appendMessage(roomId, {
-      id: newId(),
+      id,
       agentId: SYSTEM_ID,
       text,
       timestamp: new Date(),
@@ -223,11 +296,13 @@ export default function App() {
     });
   }
 
-  function setTyping(agentId: string, on: boolean) {
+  function setTyping(agentId: string, phase: TurnPhase | null) {
     setTypingAgents((prev) => {
-      const next = new Set(prev);
-      if (on) next.add(agentId);
-      else next.delete(agentId);
+      if (phase === null && !prev.has(agentId)) return prev;
+      if (phase !== null && prev.get(agentId) === phase) return prev;
+      const next = new Map(prev);
+      if (phase === null) next.delete(agentId);
+      else next.set(agentId, phase);
       return next;
     });
   }
@@ -242,20 +317,43 @@ export default function App() {
       const room = roomsRef.current.find((r) => r.id === roomId);
       if (!room) return;
 
-      const msgId = newId();
-      let placed = false;
+      // Reserve the row before the first token so the message has its real
+      // database id and its place in the room's sequence.
+      const msgId = await insertMessage(roomId, {
+        agentId: agent.id,
+        text: "",
+        model: endpoint.model,
+        providerId: endpoint.provider.id,
+      });
+      if (!msgId) return;
+      if (signal.aborted) {
+        // Stopped between reserving the row and starting the call.
+        void deleteMessageRow(msgId);
+        return;
+      }
 
-      setTyping(agent.id, true);
+      let placed = false;
+      let finalText = "";
+      let finalReplyTo: string | undefined;
+
+      setTyping(agent.id, "waiting");
       try {
         const final = await streamAgentTurn(
           { endpoint, topic, roster, messages: room.messages, signal },
-          (fullText) => {
-            const { replyTo, body } = parseAddressee(fullText, roster);
+          (progress) => {
+            if (!progress.text) {
+              // Still thinking. Reporting *that* is the difference between a
+              // slow turn and one that looks dead.
+              if (progress.retryIn) setTyping(agent.id, "retrying");
+              else setTyping(agent.id, progress.isReasoning ? "reasoning" : "waiting");
+              return;
+            }
+            const { replyTo, body } = parseAddressee(progress.text, roster);
             if (!placed) {
               // Hold the typing indicator until the first token lands, then
               // swap it for the real message bubble.
               placed = true;
-              setTyping(agent.id, false);
+              setTyping(agent.id, null);
               appendMessage(roomId, {
                 id: msgId,
                 agentId: agent.id,
@@ -272,24 +370,34 @@ export default function App() {
           }
         );
 
-        const { replyTo, body } = parseAddressee(final, roster);
+        const parsed = parseAddressee(final, roster);
+        finalText = parsed.body.trim();
+        finalReplyTo = parsed.replyTo;
+
         if (placed) {
-          patchMessage(roomId, msgId, { text: body.trim(), replyTo, isStreaming: false });
+          patchMessage(roomId, msgId, { text: finalText, replyTo: finalReplyTo, isStreaming: false });
         } else {
           // The whole reply arrived in a single chunk.
           appendMessage(roomId, {
             id: msgId,
             agentId: agent.id,
-            text: body.trim(),
+            text: finalText,
             timestamp: new Date(),
             isStreaming: false,
             reactions: {},
             isPinned: false,
-            replyTo,
+            replyTo: finalReplyTo,
           });
         }
       } finally {
-        setTyping(agent.id, false);
+        setTyping(agent.id, null);
+        // One write per turn, whatever happened. A turn that produced nothing
+        // — aborted, or failed — leaves no empty row behind.
+        if (finalText) {
+          void finalizeMessage(msgId, { text: finalText, replyTo: finalReplyTo });
+        } else {
+          void deleteMessageRow(msgId);
+        }
       }
     },
     [activeRoomId]
@@ -303,31 +411,74 @@ export default function App() {
     async (roomId: string, topic: Topic, roster: Agent[], signal: AbortSignal) => {
       let turn = 0;
       let consecutiveFailures = 0;
+      // Agents taken out of the rotation, and why. A model that does not exist
+      // or is not on the account fails identically every round, so retrying it
+      // forever would drown the room in the same warning.
+      const benched = new Map<string, string>();
+      // agentId → how many rounds running its provider has been too busy.
+      const strikes = new Map<string, number>();
+
+      /** Reports a reason once, then leaves the agent out of the rotation. */
+      function bench(agent: Agent, reason: string) {
+        if (benched.has(agent.id)) return;
+        benched.set(agent.id, reason);
+        void postSystemMessage(roomId, `⚠ ${reason}\n${agent.name} is sitting out the rest of this debate.`);
+      }
 
       while (!signal.aborted) {
-        const agent = roster[turn % roster.length];
-        turn++;
-
-        const { providers: ps, bindings: bs, serverKeys: sk } = configRef.current;
-        const resolved = resolveAgent(agent, ps, bs, sk);
-        if ("error" in resolved) {
-          postSystemMessage(roomId, `⚠ ${resolved.error}`);
+        // Everyone benched means there is no debate left to run.
+        if (benched.size >= roster.length) {
+          void postSystemMessage(
+            roomId,
+            "Debate stopped: no agent can respond. Pick different models in Settings › Models."
+          );
           stopRoom(roomId);
           return;
+        }
+
+        const agent = roster[turn % roster.length];
+        turn++;
+        if (benched.has(agent.id)) continue;
+
+        const { providers: ps, bindings: bs } = configRef.current;
+        const resolved = resolveAgent(agent, ps, bs);
+        if ("error" in resolved) {
+          bench(agent, resolved.error);
+          continue;
         }
 
         try {
           await runAgentTurn(roomId, resolved.endpoint, topic, roster, signal);
           consecutiveFailures = 0;
+          strikes.delete(agent.id);
         } catch (err) {
           if (signal.aborted) return;
           const detail = err instanceof Error ? err.message : String(err);
-          postSystemMessage(roomId, `⚠ ${agent.name} could not respond — ${detail}`);
+
+          if (err instanceof TurnError && err.retryable) {
+            // Busy, not broken. The turn already backed off and tried again,
+            // but a free endpoint can stay congested for minutes — so pass the
+            // turn on and come back to this agent next round rather than
+            // writing it off.
+            const strike = (strikes.get(agent.id) ?? 0) + 1;
+            strikes.set(agent.id, strike);
+            if (strike >= MAX_BUSY_ROUNDS) {
+              bench(agent, `${agent.name}'s provider stayed busy across ${strike} rounds — ${detail}`);
+            } else if (strike === 1) {
+              // Say it once; repeating it every round is just noise.
+              void postSystemMessage(roomId, `⚠ ${agent.name} is busy — ${detail}\nTrying again next round.`);
+            }
+          } else {
+            // Retrying cannot help, so the binding itself is wrong.
+            bench(agent, `${agent.name} could not respond — ${detail}`);
+          }
+
           consecutiveFailures++;
-          // One flaky provider shouldn't end the debate, but a run of failures
-          // means the configuration is wrong; stop rather than loop on errors.
-          if (consecutiveFailures >= roster.length) {
-            postSystemMessage(roomId, "Debate stopped: every agent failed to respond. Check Settings › Providers.");
+          if (consecutiveFailures >= roster.length * 2) {
+            void postSystemMessage(
+              roomId,
+              "Debate stopped: no agent has managed a turn. Check Settings › Providers."
+            );
             stopRoom(roomId);
             return;
           }
@@ -344,19 +495,19 @@ export default function App() {
     if (!room.topic || isRunning(room.id)) return;
     const topic = room.topic;
 
-    const roster = AGENTS.filter((a) => activeAgents.has(a.id));
+    const roster = agents.filter((a) => activeAgents.has(a.id));
     if (roster.length === 0) {
-      postSystemMessage(room.id, "⚠ No agents are enabled. Turn at least one on in the agents panel.");
+      void postSystemMessage(room.id, "⚠ No agents are enabled. Turn at least one on in the agents panel.");
       return;
     }
 
     // Surface a misconfigured provider before any request goes out.
-    const { providers: ps, bindings: bs, serverKeys: sk } = configRef.current;
+    const { providers: ps, bindings: bs } = configRef.current;
     const blocked = roster
-      .map((a) => resolveAgent(a, ps, bs, sk))
+      .map((a) => resolveAgent(a, ps, bs))
       .filter((r): r is { error: string } => "error" in r);
     if (blocked.length === roster.length) {
-      postSystemMessage(
+      void postSystemMessage(
         room.id,
         `⚠ No agent can run yet:\n${blocked.map((b) => `• ${b.error}`).join("\n")}`
       );
@@ -365,7 +516,7 @@ export default function App() {
 
     // The usable context is whatever the narrowest model in the roster allows.
     const windows = roster
-      .map((a) => resolveAgent(a, ps, bs, sk))
+      .map((a) => resolveAgent(a, ps, bs))
       .flatMap((r) => {
         if (!("endpoint" in r)) return [];
         const { provider, model } = r.endpoint;
@@ -378,6 +529,7 @@ export default function App() {
     const controller = new AbortController();
     controllersRef.current.set(room.id, controller);
     updateRoom(room.id, (r) => ({ ...r, isRunning: true, contextLimit }));
+    void updateRoomRow(room.id, { contextLimit });
 
     runDebate(room.id, topic, roster, controller.signal).finally(() => {
       if (controllersRef.current.get(room.id) === controller) {
@@ -390,7 +542,7 @@ export default function App() {
   function stopRoom(roomId: string) {
     controllersRef.current.get(roomId)?.abort();
     controllersRef.current.delete(roomId);
-    setTypingAgents(new Set());
+    setTypingAgents(new Map());
     setRooms((prev) =>
       prev.map((r) => {
         if (r.id !== roomId) return r;
@@ -406,27 +558,33 @@ export default function App() {
     );
   }
 
-  function createEmptyRoom() {
-    const room = createRoom(null);
+  async function createEmptyRoom() {
+    const room = await createRoom(null);
+    if (!room) return;
     setRooms((prev) => [...prev, room]);
     setActiveRoomId(room.id);
   }
 
-  function handleStartTopic(topic: Topic) {
+  async function handleStartTopic(topic: Topic) {
+    // An untouched room takes the topic; anything with history gets a new one.
     if (activeRoom && (activeRoom.messages.length === 0 || activeRoom.topic === null)) {
       const updatedRoom: Room = { ...activeRoom, topic };
       setRooms((prev) => prev.map((r) => (r.id === activeRoom.id ? updatedRoom : r)));
-      setTimeout(() => startDebateInRoom(updatedRoom), 50);
-    } else {
-      const room = createRoom(topic);
-      setRooms((prev) => [...prev, room]);
-      setActiveRoomId(room.id);
-      setTimeout(() => startDebateInRoom(room), 50);
+      await updateRoomRow(activeRoom.id, { topic });
+      startDebateInRoom(updatedRoom);
+      return;
     }
+
+    const room = await createRoom(topic);
+    if (!room) return;
+    setRooms((prev) => [...prev, room]);
+    setActiveRoomId(room.id);
+    startDebateInRoom(room);
   }
 
   function handleDeleteRoom(roomId: string) {
     stopRoom(roomId);
+    void deleteRoomRow(roomId);
     setRooms((prev) => {
       const next = prev.filter((r) => r.id !== roomId);
       if (activeRoomId === roomId) setActiveRoomId(next.length > 0 ? next[next.length - 1].id : null);
@@ -436,29 +594,45 @@ export default function App() {
 
   function handleReact(msgId: string, emoji: string) {
     if (!activeRoomId) return;
+    const current = roomsRef.current
+      .find((r) => r.id === activeRoomId)
+      ?.messages.find((m) => m.id === msgId);
+    if (!current) return;
+
+    const reactions = { ...current.reactions, [emoji]: (current.reactions[emoji] || 0) + 1 };
     setRooms((prev) =>
-      prev.map((r) => {
-        if (r.id !== activeRoomId) return r;
-        return { ...r, messages: r.messages.map((m) => m.id === msgId ? { ...m, reactions: { ...m.reactions, [emoji]: (m.reactions[emoji] || 0) + 1 } } : m) };
-      })
+      prev.map((r) =>
+        r.id === activeRoomId
+          ? { ...r, messages: r.messages.map((m) => (m.id === msgId ? { ...m, reactions } : m)) }
+          : r
+      )
     );
+    void setMessageReactions(msgId, reactions);
   }
 
   function handlePin(msgId: string) {
     if (!activeRoomId) return;
+    const current = roomsRef.current
+      .find((r) => r.id === activeRoomId)
+      ?.messages.find((m) => m.id === msgId);
+    if (!current) return;
+
+    const isPinned = !current.isPinned;
     setRooms((prev) =>
-      prev.map((r) => {
-        if (r.id !== activeRoomId) return r;
-        return { ...r, messages: r.messages.map((m) => m.id === msgId ? { ...m, isPinned: !m.isPinned } : m) };
-      })
+      prev.map((r) =>
+        r.id === activeRoomId
+          ? { ...r, messages: r.messages.map((m) => (m.id === msgId ? { ...m, isPinned } : m)) }
+          : r
+      )
     );
+    void setMessagePinned(msgId, isPinned);
   }
 
   function handleExport() {
     if (!activeRoom) return;
     const topicTitle = activeRoom.topic?.title ?? "untitled";
     const lines = activeRoom.messages.map((m) => {
-      const agent = AGENTS.find((a) => a.id === m.agentId);
+      const agent = agents.find((a) => a.id === m.agentId);
       const speaker = agent?.name ?? (m.agentId === SYSTEM_ID ? "System" : "User");
       const model = agent ? ` (${bindings[agent.id]?.model ?? agent.model})` : "";
       return `[${m.timestamp.toLocaleTimeString()}] ${speaker}${model}: ${m.text}`;
@@ -475,40 +649,46 @@ export default function App() {
   function handleClearRoom() {
     if (!activeRoom) return;
     stopRoom(activeRoom.id);
+    void clearRoomMessages(activeRoom.id);
     updateRoom(activeRoom.id, (r) => ({ ...r, messages: [], isRunning: false }));
   }
 
-  function handleUserMessage(e: React.FormEvent) {
+  async function handleUserMessage(e: React.FormEvent) {
     e.preventDefault();
-    if (!userInput.trim() || !activeRoomId) return;
+    const text = userInput.trim();
+    if (!text || !activeRoomId) return;
+    const roomId = activeRoomId;
+    setUserInput("");
+
+    const id = (await insertMessage(roomId, { agentId: USER_ID, text })) ?? newId();
     const msg: Message = {
-      id: newId(),
+      id,
       agentId: USER_ID,
-      text: userInput.trim(),
+      text,
       timestamp: new Date(),
       reactions: {},
       isPinned: false,
     };
     setRooms((prev) =>
-      prev.map((r) => (r.id === activeRoomId ? { ...r, messages: [...r.messages, msg] } : r))
+      prev.map((r) => (r.id === roomId ? { ...r, messages: [...r.messages, msg] } : r))
     );
-    setUserInput("");
 
     // A live debate picks the message up on the next turn; an idle room with a
     // topic starts one so the agents actually answer.
-    const room = rooms.find((r) => r.id === activeRoomId);
-    if (room?.topic && !isRunning(room.id)) {
+    const room = roomsRef.current.find((r) => r.id === roomId);
+    if (room?.topic && !isRunning(roomId)) {
+      // Let the state update land so the first turn sees the message.
       setTimeout(() => {
-        const fresh = roomsRef.current.find((r) => r.id === room.id);
+        const fresh = roomsRef.current.find((r) => r.id === roomId);
         if (fresh) startDebateInRoom(fresh);
       }, 50);
     }
   }
 
   function handleSettingsClose() {
-    // Pick up provider keys and model bindings edited in the modal.
-    setProviders(loadProviders());
-    setBindings(loadBindings());
+    // Pick up provider credentials and model bindings edited in the modal.
+    fetchProviders().then(setProviders);
+    fetchBindings().then(setBindings);
     setShowSettings(false);
   }
 
@@ -522,11 +702,11 @@ export default function App() {
   }
 
   function handleLogout() {
-    logout();
-    setUser(null);
+    // Stop every live debate first — the auth listener clears rooms once the
+    // sign-out lands, and an in-flight request would outlive its room.
     rooms.forEach((r) => stopRoom(r.id));
-    setRooms([]);
-    setActiveRoomId(null);
+    void logout();
+    setUser(null);
   }
 
   const messages = activeRoom?.messages ?? [];
@@ -539,10 +719,10 @@ export default function App() {
   // What each agent is actually wired to right now, for the insights panel.
   const agentModels = useMemo(() => {
     const rows: Record<string, { model: string; provider: string; ready: boolean }> = {};
-    for (const agent of AGENTS) {
+    for (const agent of agents) {
       const binding = bindings[agent.id] ?? { providerId: agent.providerId, model: agent.model };
       const provider = providers.find((p) => p.id === binding.providerId);
-      const resolved = resolveAgent(agent, providers, bindings, serverKeys);
+      const resolved = resolveAgent(agent, providers, bindings);
       rows[agent.id] = {
         model: binding.model,
         provider: provider?.name ?? binding.providerId,
@@ -550,11 +730,11 @@ export default function App() {
       };
     }
     return rows;
-  }, [providers, bindings, serverKeys]);
+  }, [agents, providers, bindings]);
 
   function getReplyToInfo(msg: Message) {
     if (!msg.replyTo) return {};
-    const replyAgent = AGENTS.find((a) => a.id === msg.replyTo);
+    const replyAgent = agents.find((a) => a.id === msg.replyTo);
     const replyMsg = [...messages].reverse().find((m) => m.agentId === msg.replyTo && m.id !== msg.id);
     return { replyToAgent: replyAgent, replyToText: replyMsg?.text };
   }
@@ -582,6 +762,10 @@ export default function App() {
         }}
       />
     );
+  }
+
+  if (!SUPABASE_CONFIGURED) {
+    return <SetupNotice />;
   }
 
   if (!user) {
@@ -612,7 +796,7 @@ export default function App() {
       )}
       {panels.agents && (
         <Sidebar
-          agents={AGENTS}
+          agents={agents}
           typingAgents={typingAgents}
           activeAgents={activeAgents}
           scores={scores}
@@ -643,8 +827,12 @@ export default function App() {
             messages={messages}
             contextLimit={activeRoom.contextLimit}
             autoCompact={activeRoom.autoCompact}
-            onToggleAutoCompact={() => updateRoom(activeRoom.id, (r) => ({ ...r, autoCompact: !r.autoCompact }))}
-            onCompactNow={() => handleCompactRoom(activeRoom.id)}
+            onToggleAutoCompact={() => {
+              const autoCompact = !activeRoom.autoCompact;
+              updateRoom(activeRoom.id, (r) => ({ ...r, autoCompact }));
+              void updateRoomRow(activeRoom.id, { autoCompact });
+            }}
+            onCompactNow={() => void handleCompactRoom(activeRoom.id)}
           />
         )}
 
@@ -679,7 +867,7 @@ export default function App() {
                 </div>
               );
             }
-            const agent = AGENTS.find((a) => a.id === msg.agentId);
+            const agent = agents.find((a) => a.id === msg.agentId);
             if (!agent) return null;
             const { replyToAgent, replyToText } = getReplyToInfo(msg);
             return (
@@ -687,8 +875,8 @@ export default function App() {
             );
           })}
 
-          {Array.from(typingAgents).map((agentId) => {
-            const agent = AGENTS.find((a) => a.id === agentId);
+          {Array.from(typingAgents).map(([agentId, phase]) => {
+            const agent = agents.find((a) => a.id === agentId);
             if (!agent) return null;
             return (
               <div key={`typing-${agentId}`} className="flex items-center gap-3 px-4 py-2">
@@ -699,7 +887,7 @@ export default function App() {
                   {[0, 1, 2].map((i) => <div key={i} className="typing-dot rounded-full" style={{ width: 6, height: 6, background: agent.color }} />)}
                 </div>
                 <span className="text-sm" style={{ color: "var(--muted-foreground)", fontFamily: "'JetBrains Mono', monospace", fontSize: 12 }}>
-                  {agent.name} is thinking...
+                  {agent.name} is {PHASE_LABELS[phase]}...
                 </span>
               </div>
             );
@@ -755,7 +943,7 @@ export default function App() {
       {/* Right panel */}
       {panels.insights && (
         <InsightsPanel
-          agents={AGENTS}
+          agents={agents}
           scores={scores}
           messages={messages}
           pinnedMessages={pinnedMessages}
@@ -767,6 +955,29 @@ export default function App() {
           onCollapse={() => togglePanel("insights")}
         />
       )}
+    </div>
+  );
+}
+
+function SetupNotice() {
+  return (
+    <div className="flex flex-col items-center justify-center h-full w-full px-8 text-center" style={{ background: "var(--background)" }}>
+      <div className="text-6xl mb-6">🔌</div>
+      <h2 className="text-2xl font-bold mb-3" style={{ fontFamily: "'Fraunces', serif", fontStyle: "italic", color: "var(--foreground)" }}>
+        Supabase isn&apos;t connected
+      </h2>
+      <p className="text-base mb-5 max-w-md leading-relaxed" style={{ color: "var(--muted-foreground)", fontFamily: "'Outfit', sans-serif" }}>
+        Accounts, debate history and provider keys all live in Supabase. Copy{" "}
+        <code>.env.example</code> to <code>.env.local</code>, fill in your project details, then restart the dev server.
+      </p>
+      <pre
+        className="rounded-xl px-4 py-3 text-left text-sm overflow-x-auto max-w-full"
+        style={{ background: "var(--muted)", border: "1px solid var(--border)", color: "var(--muted-foreground)", fontFamily: "'JetBrains Mono', monospace", fontSize: 12 }}
+      >
+{`NEXT_PUBLIC_SUPABASE_URL=https://<project>.supabase.co
+NEXT_PUBLIC_SUPABASE_ANON_KEY=<anon key>
+SUPABASE_SERVICE_ROLE_KEY=<service role key>`}
+      </pre>
     </div>
   );
 }

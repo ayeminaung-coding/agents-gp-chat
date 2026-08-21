@@ -1,4 +1,7 @@
+"use client";
+
 import { AGENTS } from "../data/agents";
+import { supabaseBrowser } from "../lib/supabase/client";
 
 /** Which provider + model each agent speaks through. Editable in Settings. */
 export interface AgentBinding {
@@ -6,7 +9,8 @@ export interface AgentBinding {
   model: string;
 }
 
-const STORAGE_KEY = "agentchat_agent_bindings";
+// Mirrors the profile row so the UI can paint before the fetch resolves.
+const CACHE_KEY = "agentchat_agent_bindings";
 
 export function defaultBindings(): Record<string, AgentBinding> {
   return Object.fromEntries(
@@ -14,35 +18,81 @@ export function defaultBindings(): Record<string, AgentBinding> {
   );
 }
 
+/**
+ * Merges saved bindings over the defaults. Only known agents survive, and each
+ * field falls back to its default so a partial entry can't leave an agent
+ * without a model.
+ */
+function merge(saved: Record<string, Partial<AgentBinding>> | null): Record<string, AgentBinding> {
+  const bindings = defaultBindings();
+  if (!saved) return bindings;
+  for (const id of Object.keys(bindings)) {
+    const entry = saved[id];
+    if (!entry) continue;
+    bindings[id] = {
+      providerId: entry.providerId || bindings[id].providerId,
+      model: entry.model || bindings[id].model,
+    };
+  }
+  return bindings;
+}
+
+/** Cached bindings, for the first paint. Always followed by `fetchBindings`. */
 export function loadBindings(): Record<string, AgentBinding> {
-  const defaults = defaultBindings();
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return defaults;
-    const saved: Record<string, Partial<AgentBinding>> = JSON.parse(raw);
-    // Only known agents survive, and each field falls back to its default so a
-    // partially written entry can't leave an agent without a model.
-    for (const id of Object.keys(defaults)) {
-      const entry = saved[id];
-      if (!entry) continue;
-      defaults[id] = {
-        providerId: entry.providerId || defaults[id].providerId,
-        model: entry.model || defaults[id].model,
-      };
-    }
-    return defaults;
+    const raw = localStorage.getItem(CACHE_KEY);
+    return merge(raw ? JSON.parse(raw) : null);
   } catch {
-    return defaults;
+    return defaultBindings();
   }
 }
 
-export function saveBindings(bindings: Record<string, AgentBinding>) {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(bindings));
+/** The authoritative bindings, from the signed-in user's profile. */
+export async function fetchBindings(): Promise<Record<string, AgentBinding>> {
+  try {
+    const supabase = supabaseBrowser();
+    const { data: auth } = await supabase.auth.getUser();
+    if (!auth.user) return loadBindings();
+
+    const { data } = await supabase
+      .from("profiles")
+      .select("agent_bindings")
+      .eq("id", auth.user.id)
+      .maybeSingle();
+
+    const bindings = merge(data?.agent_bindings ?? null);
+    cache(bindings);
+    return bindings;
+  } catch {
+    return loadBindings();
+  }
 }
 
-export function setBinding(agentId: string, updates: Partial<AgentBinding>) {
+function cache(bindings: Record<string, AgentBinding>) {
+  try {
+    localStorage.setItem(CACHE_KEY, JSON.stringify(bindings));
+  } catch {
+    /* private mode or storage full — the profile row is the real record */
+  }
+}
+
+/** Applies one change, writing through to the profile. */
+export async function setBinding(
+  agentId: string,
+  updates: Partial<AgentBinding>
+): Promise<Record<string, AgentBinding>> {
   const bindings = loadBindings();
   bindings[agentId] = { ...bindings[agentId], ...updates };
-  saveBindings(bindings);
+  cache(bindings);
+
+  try {
+    const supabase = supabaseBrowser();
+    const { data: auth } = await supabase.auth.getUser();
+    if (auth.user) {
+      await supabase.from("profiles").update({ agent_bindings: bindings }).eq("id", auth.user.id);
+    }
+  } catch {
+    // The cache still holds the change; the next successful write syncs it.
+  }
   return bindings;
 }

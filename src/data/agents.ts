@@ -1,9 +1,13 @@
 export interface Agent {
+  /**
+   * Stable persona slug, stored in `messages.agent_id`. Deliberately not a
+   * model name: an agent is a debating style, and the model behind it is
+   * reassignable in Settings › Models.
+   */
   id: string;
+  /** Fallback label. The bound model's catalogue name wins where available. */
   name: string;
-  /** Default model id, as the provider's own API spells it. */
   model: string;
-  /** Id of the entry in the provider store this agent calls by default. */
   providerId: string;
   provider: string;
   color: string;
@@ -14,14 +18,15 @@ export interface Agent {
 }
 
 /**
- * Default cast. Every agent starts on OpenRouter because one key there covers
- * all six; provider and model are reassignable per agent in Settings › Models.
+ * Default cast. Every persona starts on a different vendor's free OpenRouter
+ * model, so a debate can be run end to end at no cost; swap in paid models per
+ * agent in Settings › Models.
  */
 export const AGENTS: Agent[] = [
   {
-    id: "gpt",
-    name: "GPT-5.6",
-    model: "openai/gpt-5.6-terra",
+    id: "analyst",
+    name: "gpt-oss-20b",
+    model: "openai/gpt-oss-20b:free",
     providerId: "openrouter",
     provider: "OpenRouter",
     color: "#0ea5e9",
@@ -31,9 +36,9 @@ export const AGENTS: Agent[] = [
     debateStyle: "Uses statistics and structured arguments",
   },
   {
-    id: "claude",
-    name: "Claude Sonnet 5",
-    model: "anthropic/claude-sonnet-5",
+    id: "ethicist",
+    name: "GLM 5.2",
+    model: "z-ai/glm-5.2:free",
     providerId: "openrouter",
     provider: "OpenRouter",
     color: "#a855f7",
@@ -43,9 +48,9 @@ export const AGENTS: Agent[] = [
     debateStyle: "Explores ethical dimensions and edge cases",
   },
   {
-    id: "gemini",
-    name: "Gemini 3.7 Flash",
-    model: "google/gemini-3.7-flash",
+    id: "synthesist",
+    name: "Gemma 4 31B",
+    model: "google/gemma-4-31b-it:free",
     providerId: "openrouter",
     provider: "OpenRouter",
     color: "#10b981",
@@ -55,9 +60,9 @@ export const AGENTS: Agent[] = [
     debateStyle: "Cross-domain synthesis and broad context",
   },
   {
-    id: "llama",
-    name: "Llama 4 Maverick",
-    model: "meta-llama/llama-4-maverick",
+    id: "pragmatist",
+    name: "Nemotron 3 Super",
+    model: "nvidia/nemotron-3-super-120b-a12b:free",
     providerId: "openrouter",
     provider: "OpenRouter",
     color: "#f59e0b",
@@ -67,9 +72,9 @@ export const AGENTS: Agent[] = [
     debateStyle: "Common-sense reasoning and real-world grounding",
   },
   {
-    id: "mistral",
-    name: "Mistral",
-    model: "mistralai/mistral-large-2512",
+    id: "minimalist",
+    name: "Laguna S 2.1",
+    model: "poolside/laguna-s-2.1:free",
     providerId: "openrouter",
     provider: "OpenRouter",
     color: "#06b6d4",
@@ -79,9 +84,9 @@ export const AGENTS: Agent[] = [
     debateStyle: "Concise, high-signal arguments with precision",
   },
   {
-    id: "deepseek",
-    name: "DeepSeek V4",
-    model: "deepseek/deepseek-v4-pro",
+    id: "logician",
+    name: "Dots3-Note",
+    model: "dots-studio/dots-3-note-preview:free",
     providerId: "openrouter",
     provider: "OpenRouter",
     color: "#f43f5e",
@@ -96,4 +101,6 @@ export const PROVIDER_COLORS: Record<string, string> = {
   OpenRouter: "#7c3aed",
   "Google AI": "#10b981",
   OpenCode: "#f43f5e",
+  Groq: "#f55036",
+  Mistral: "#ff7000",
 };

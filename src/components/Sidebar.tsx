@@ -2,10 +2,11 @@
 
 import { Agent, PROVIDER_COLORS } from "../data/agents";
 import { User } from "../store/auth";
+import type { TurnPhase } from "../App";
 
 interface SidebarProps {
   agents: Agent[];
-  typingAgents: Set<string>;
+  typingAgents: Map<string, TurnPhase>;
   activeAgents: Set<string>;
   scores: Record<string, number>;
   onToggleAgent: (id: string) => void;
@@ -89,7 +90,7 @@ export default function Sidebar({
         </div>
         {agents.map((agent) => {
           const isActive = activeAgents.has(agent.id);
-          const isTyping = typingAgents.has(agent.id);
+          const phase = typingAgents.get(agent.id);
           const msgs = messageCount[agent.id] || 0;
           const score = scores[agent.id] || 0;
           const scorePct = maxScore > 0 ? (score / maxScore) * 100 : 0;
@@ -159,7 +160,7 @@ export default function Sidebar({
                     )}
                   </div>
 
-                  {isTyping ? (
+                  {phase ? (
                     <div className="flex items-center gap-1 mt-0.5">
                       {[0, 1, 2].map((i) => (
                         <div
@@ -176,7 +177,7 @@ export default function Sidebar({
                         className="text-sm ml-1"
                         style={{ color: agent.color, fontFamily: "'JetBrains Mono', monospace", fontSize: 12 }}
                       >
-                        thinking...
+                        {phase === "reasoning" ? "reasoning..." : phase === "retrying" ? "retrying..." : "thinking..."}
                       </span>
                     </div>
                   ) : (

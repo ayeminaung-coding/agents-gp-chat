@@ -118,25 +118,46 @@ function formatTokens(n: number): string {
 }
 
 /* Context window compaction logic */
-export function compactMessages(messages: Message[], keepRecent = 20): Message[] {
-  if (messages.length <= keepRecent) return messages;
+
+export interface CompactionPlan {
+  summary: string;
+  /** Ids of the messages the summary stands in for. */
+  supersededIds: string[];
+  recent: Message[];
+}
+
+/**
+ * Works out what a compaction would do without performing it, so the caller
+ * can record the summary and mark the superseded rows in one transaction.
+ */
+export function planCompaction(messages: Message[], keepRecent = 20): CompactionPlan | null {
+  if (messages.length <= keepRecent) return null;
 
   const toSummarize = messages.slice(0, messages.length - keepRecent);
   const recent = messages.slice(messages.length - keepRecent);
 
-  const summaryText = buildSummary(toSummarize);
+  return {
+    summary: buildSummary(toSummarize),
+    supersededIds: toSummarize.map((m) => m.id),
+    recent,
+  };
+}
+
+export function compactMessages(messages: Message[], keepRecent = 20): Message[] {
+  const plan = planCompaction(messages, keepRecent);
+  if (!plan) return messages;
 
   const summaryMsg: Message = {
     id: `compact-${Date.now()}`,
     agentId: "__system__",
-    text: summaryText,
+    text: plan.summary,
     timestamp: new Date(),
     reactions: {},
     isPinned: false,
     isStreaming: false,
   };
 
-  return [summaryMsg, ...recent];
+  return [summaryMsg, ...plan.recent];
 }
 
 function buildSummary(messages: Message[]): string {

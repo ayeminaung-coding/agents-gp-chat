@@ -335,3 +335,11 @@ grant execute on function public.delete_provider_key(uuid, text)                
 
 alter publication supabase_realtime add table public.messages;
 alter publication supabase_realtime add table public.rooms;
+
+/* ──────────────────────────────────────────────────────────────
+   Agent bindings — which provider and model each debater uses.
+   Kept on the profile so the setup follows the account, not the browser.
+   ────────────────────────────────────────────────────────────── */
+
+alter table public.profiles
+  add column if not exists agent_bindings jsonb not null default '{}'::jsonb;

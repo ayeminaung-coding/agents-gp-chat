@@ -25,7 +25,7 @@ export default function AuthModal({ onSuccess }: AuthModalProps) {
     setLoading(true);
     try {
       if (tab === "register") {
-        const res = await register(name, email, password);
+        const res = await register(name, email, password, avatar);
         if (!res.ok) { setError(res.error); return; }
         onSuccess(res.user);
       } else {

@@ -7,13 +7,67 @@ import { AgentBinding } from "../store/agent-config";
 export const USER_ID = "__user__";
 export const SYSTEM_ID = "__system__";
 
-/** Room for the reply plus a margin, reserved out of the model's context. */
-const REPLY_TOKENS = 320;
+/**
+ * Room for the reply, reserved out of the model's context.
+ *
+ * This has to be far larger than the reply itself. Reasoning models bill their
+ * private thinking against the same allowance, so a budget sized for "2-5
+ * sentences" is spent before the model writes a single visible word — which
+ * looks like an agent that thinks forever and never speaks.
+ */
+export const REPLY_TOKENS = 1200;
 const TRANSCRIPT_BUDGET = 6000;
 
 export interface ChatTurn {
   role: "user" | "assistant";
   content: string;
+}
+
+/* ── Display identity ── */
+
+/**
+ * An agent labelled with the model it is actually bound to.
+ *
+ * The persona (id, colour, debating style) is fixed; the model behind it is
+ * not. Deriving the name from the binding is what stops a bubble reading
+ * "Claude Sonnet 5" while the request goes to Gemma.
+ */
+export function resolveDisplayAgents(
+  providers: Provider[],
+  bindings: Record<string, AgentBinding>
+): Agent[] {
+  return AGENTS.map((agent) => {
+    const binding = bindings[agent.id];
+    if (!binding) return agent;
+
+    const provider = providers.find((p) => p.id === binding.providerId);
+    const catalogued = provider?.models.find((m) => m.id === binding.model)?.name;
+
+    // Catalogue name, else the readable tail of the model id, else the
+    // persona's own fallback label.
+    const fromId = binding.model.split("/").pop()?.replace(/:free$/, "");
+    const name = catalogued ?? fromId ?? agent.name;
+
+    return {
+      ...agent,
+      name: cleanModelName(name),
+      model: binding.model,
+      providerId: binding.providerId,
+      provider: provider?.name ?? agent.provider,
+    };
+  });
+}
+
+/**
+ * Catalogue names arrive as "NVIDIA: Nemotron 3 Super (free)". The vendor
+ * prefix and tier suffix are noise in a chat bubble, and the parentheses
+ * confuse the "@Name" addressing convention.
+ */
+function cleanModelName(name: string): string {
+  return name
+    .replace(/\s*\(free\)\s*$/i, "")
+    .replace(/^[^:]{1,20}:\s*/, "")
+    .trim();
 }
 
 /* ── Prompting ── */
@@ -47,13 +101,18 @@ export function buildSystemPrompt(agent: Agent, topic: Topic, roster: Agent[]): 
  * turns tagged with the speaker, which is the only shape every provider
  * (including Gemini, which rejects consecutive same-role turns) accepts.
  */
-export function buildTranscript(agent: Agent, messages: Message[], topic: Topic): ChatTurn[] {
+export function buildTranscript(
+  agent: Agent,
+  messages: Message[],
+  topic: Topic,
+  roster: Agent[]
+): ChatTurn[] {
   const labelled = messages
     .filter((m) => m.text.trim().length > 0 && m.agentId !== SYSTEM_ID)
     .map<ChatTurn>((m) => {
       if (m.agentId === agent.id) return { role: "assistant", content: m.text.trim() };
       const speaker =
-        m.agentId === USER_ID ? "Human" : AGENTS.find((a) => a.id === m.agentId)?.name ?? "Participant";
+        m.agentId === USER_ID ? "Human" : roster.find((a) => a.id === m.agentId)?.name ?? "Participant";
       return { role: "user", content: `${speaker}: ${m.text.trim()}` };
     });
 
@@ -149,8 +208,7 @@ export interface AgentEndpoint {
 export function resolveAgent(
   agent: Agent,
   providers: Provider[],
-  bindings: Record<string, AgentBinding>,
-  serverKeys: Record<string, boolean>
+  bindings: Record<string, AgentBinding>
 ): { endpoint: AgentEndpoint } | { error: string } {
   const binding = bindings[agent.id] ?? { providerId: agent.providerId, model: agent.model };
   const provider = providers.find((p) => p.id === binding.providerId);
@@ -158,21 +216,13 @@ export function resolveAgent(
   if (!provider) return { error: `${agent.name}: provider "${binding.providerId}" is not configured.` };
   if (!provider.isEnabled) return { error: `${agent.name}: ${provider.name} is disabled in Settings › Providers.` };
   if (!binding.model) return { error: `${agent.name}: no model selected in Settings › Models.` };
-  if (!provider.apiKey.trim() && !serverKeys[provider.id]) {
+  // `hasServerKey` covers deployments that supply a shared key by env var, so
+  // a user without their own key can still run.
+  if (!provider.hasKey && !provider.hasServerKey) {
     return { error: `${agent.name}: no API key for ${provider.name}. Add one in Settings › Providers.` };
   }
 
   return { endpoint: { agent, provider, model: binding.model } };
-}
-
-export async function fetchServerKeys(): Promise<Record<string, boolean>> {
-  try {
-    const res = await fetch("/api/providers/status");
-    if (!res.ok) return {};
-    return (await res.json()).serverKeys ?? {};
-  } catch {
-    return {};
-  }
 }
 
 /* ── Streaming a turn ── */
@@ -185,14 +235,80 @@ export interface TurnRequest {
   signal: AbortSignal;
 }
 
+/** What the caller is told while a turn is in flight. */
+export interface TurnProgress {
+  /** The visible reply so far. Empty while the model is still thinking. */
+  text: string;
+  /** True once the model has emitted private reasoning but no reply yet. */
+  isReasoning: boolean;
+  /** Set while waiting to re-attempt after a busy provider turned us away. */
+  retryIn?: number;
+}
+
+/** One frame of a turn, as sent by `/api/chat`. Mirrors `TurnEvent`. */
+type TurnEvent =
+  | { type: "delta"; text: string }
+  | { type: "reasoning"; text: string }
+  | { type: "done"; finish?: string }
+  | { type: "error"; message: string; retryable?: boolean };
+
 /**
- * Calls the model behind `endpoint` and feeds text to `onDelta` as it arrives.
- * Resolves with the complete reply; throws with the provider's own error text
- * when the call fails.
+ * A failure the provider itself described as temporary. Retrying one of these
+ * is the difference between a debate that survives a busy free tier and one
+ * that fills the room with warnings.
+ */
+export class TurnError extends Error {
+  constructor(message: string, readonly retryable: boolean) {
+    super(message);
+    this.name = "TurnError";
+  }
+}
+
+/** Backoff between attempts. Free tiers recover in seconds, not milliseconds. */
+const RETRY_DELAYS_MS = [2_000, 6_000];
+
+function pause(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(done, ms);
+    signal.addEventListener("abort", done, { once: true });
+    function done() {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", done);
+      resolve();
+    }
+  });
+}
+
+/**
+ * Calls the model behind `endpoint` and reports progress as it arrives.
+ *
+ * A provider that reports itself busy is retried with backoff; anything else
+ * — a wrong model id, a rejected key — fails immediately, because asking again
+ * would give the same answer.
  */
 export async function streamAgentTurn(
   req: TurnRequest,
-  onDelta: (fullText: string) => void
+  onProgress: (progress: TurnProgress) => void
+): Promise<string> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await attemptTurn(req, onProgress);
+    } catch (err) {
+      const retryable = err instanceof TurnError && err.retryable;
+      if (!retryable || attempt >= RETRY_DELAYS_MS.length || req.signal.aborted) throw err;
+
+      const wait = RETRY_DELAYS_MS[attempt];
+      onProgress({ text: "", isReasoning: false, retryIn: wait });
+      await pause(wait, req.signal);
+      if (req.signal.aborted) throw err;
+    }
+  }
+}
+
+/** One attempt at a turn. Throws `TurnError` so the caller can decide to retry. */
+async function attemptTurn(
+  req: TurnRequest,
+  onProgress: (progress: TurnProgress) => void
 ): Promise<string> {
   const { endpoint, topic, roster, messages, signal } = req;
 
@@ -201,41 +317,98 @@ export async function streamAgentTurn(
     headers: { "Content-Type": "application/json" },
     signal,
     body: JSON.stringify({
+      // Identity only — the server resolves the key from Vault.
       provider: {
         id: endpoint.provider.id,
         name: endpoint.provider.name,
         baseUrl: endpoint.provider.baseUrl,
-        apiKey: endpoint.provider.apiKey,
       },
       model: endpoint.model,
       system: buildSystemPrompt(endpoint.agent, topic, roster),
-      messages: buildTranscript(endpoint.agent, messages, topic),
+      messages: buildTranscript(endpoint.agent, messages, topic, roster),
       maxTokens: REPLY_TOKENS,
       temperature: 0.9,
     }),
   });
 
   if (!res.ok) {
-    const detail = await res
+    const body = await res
       .json()
-      .then((j: { error?: string }) => j.error)
+      .then((j: { error?: string; retryable?: boolean }) => j)
       .catch(() => null);
-    throw new Error(detail || `Request to ${endpoint.provider.name} failed (${res.status})`);
+    throw new TurnError(
+      body?.error || `Request to ${endpoint.provider.name} failed (${res.status})`,
+      body?.retryable ?? res.status >= 500
+    );
   }
-  if (!res.body) throw new Error(`${endpoint.provider.name} returned no response body`);
+  if (!res.body) throw new TurnError(`${endpoint.provider.name} returned no response body`, true);
 
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
+
+  let buffer = "";
   let full = "";
+  let isReasoning = false;
+  let failure = "";
+  let failureRetryable = false;
+
+  /** Applies one NDJSON line. Returns false once the turn is over. */
+  function apply(line: string): boolean {
+    if (!line.trim()) return true;
+
+    let event: TurnEvent;
+    try {
+      event = JSON.parse(line);
+    } catch {
+      return true; // a partial line; the next chunk completes it
+    }
+
+    switch (event.type) {
+      case "delta":
+        full += event.text;
+        isReasoning = false;
+        onProgress({ text: full, isReasoning });
+        return true;
+      case "reasoning":
+        // Private thinking. Never shown as the reply, but it proves the turn
+        // is alive rather than stalled.
+        if (!full) {
+          isReasoning = true;
+          onProgress({ text: full, isReasoning });
+        }
+        return true;
+      case "error":
+        failure = event.message;
+        // Only worth another attempt while nothing has been shown yet —
+        // restarting mid-sentence would duplicate what the user already read.
+        failureRetryable = (event.retryable ?? false) && !full;
+        return false;
+      case "done":
+        return false;
+    }
+  }
 
   while (true) {
     const { done, value } = await reader.read();
     if (done) break;
-    full += decoder.decode(value, { stream: true });
-    onDelta(full);
+
+    buffer += decoder.decode(value, { stream: true });
+
+    let newline: number;
+    let ended = false;
+    while ((newline = buffer.indexOf("\n")) >= 0) {
+      const line = buffer.slice(0, newline);
+      buffer = buffer.slice(newline + 1);
+      if (!apply(line)) { ended = true; break; }
+    }
+    if (ended) break;
   }
 
+  await reader.cancel().catch(() => {});
+
+  if (failure) throw new TurnError(failure, failureRetryable);
+
   const text = full.trim();
-  if (!text) throw new Error(`${endpoint.agent.name} returned an empty reply`);
+  if (!text) throw new TurnError(`${endpoint.agent.name} returned an empty reply`, false);
   return text;
 }

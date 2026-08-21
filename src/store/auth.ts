@@ -1,147 +1,177 @@
+"use client";
+
+import type { AuthChangeEvent, Session, User as SupabaseUser } from "@supabase/supabase-js";
+import { supabaseBrowser } from "../lib/supabase/client";
+
+/** App-level user: an auth.users row joined with its public.profiles row. */
 export interface User {
   id: string;
   name: string;
   email: string;
-  passwordHash: string;
   avatar: string;
   createdAt: string;
   plan: "free" | "pro";
 }
 
-export interface Session {
-  userId: string;
-  expiresAt: number;
-}
+type Result<T = undefined> = T extends undefined
+  ? { ok: true } | { ok: false; error: string }
+  : { ok: true; user: User } | { ok: false; error: string };
 
-const USERS_KEY = "agentchat_users";
-const SESSION_KEY = "agentchat_session";
-
-async function hashPassword(password: string): Promise<string> {
-  const encoder = new TextEncoder();
-  const data = encoder.encode(password + "agentchat_v1_salt");
-  const hash = await crypto.subtle.digest("SHA-256", data);
-  return Array.from(new Uint8Array(hash))
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
-}
-
-function loadUsers(): User[] {
-  try {
-    return JSON.parse(localStorage.getItem(USERS_KEY) || "[]");
-  } catch {
-    return [];
+function describe(error: unknown, fallback: string): string {
+  if (error && typeof error === "object" && "message" in error) {
+    return String((error as { message: unknown }).message);
   }
+  return fallback;
 }
 
-function saveUsers(users: User[]) {
-  localStorage.setItem(USERS_KEY, JSON.stringify(users));
+async function hydrate(authUser: SupabaseUser): Promise<User> {
+  const supabase = supabaseBrowser();
+  const { data: profile } = await supabase
+    .from("profiles")
+    .select("name, avatar, plan")
+    .eq("id", authUser.id)
+    .maybeSingle();
+
+  // The signup trigger creates the profile, but a user created out-of-band (or
+  // mid-migration) may not have one yet — fall back to the auth record.
+  const metadata = authUser.user_metadata ?? {};
+  return {
+    id: authUser.id,
+    email: authUser.email ?? "",
+    name: profile?.name || (metadata.name as string) || (authUser.email ?? "").split("@")[0],
+    avatar: profile?.avatar || (metadata.avatar as string) || "🧑‍💻",
+    plan: (profile?.plan as User["plan"]) ?? "free",
+    createdAt: authUser.created_at,
+  };
 }
 
-export function getSession(): Session | null {
+export async function getCurrentUser(): Promise<User | null> {
   try {
-    const raw = localStorage.getItem(SESSION_KEY);
-    if (!raw) return null;
-    const session: Session = JSON.parse(raw);
-    if (session.expiresAt < Date.now()) {
-      localStorage.removeItem(SESSION_KEY);
-      return null;
-    }
-    return session;
+    const supabase = supabaseBrowser();
+    const { data, error } = await supabase.auth.getUser();
+    if (error || !data.user) return null;
+    return await hydrate(data.user);
   } catch {
+    // Supabase not configured — the app renders its setup notice instead.
     return null;
   }
 }
 
-export function getCurrentUser(): User | null {
-  const session = getSession();
-  if (!session) return null;
-  return loadUsers().find((u) => u.id === session.userId) ?? null;
+/** Fires whenever the user signs in or out, including in another tab. */
+export function onAuthChange(handler: (user: User | null) => void): () => void {
+  try {
+    const supabase = supabaseBrowser();
+    const { data } = supabase.auth.onAuthStateChange(async (_event: AuthChangeEvent, session: Session | null) => {
+      handler(session?.user ? await hydrate(session.user) : null);
+    });
+    return () => data.subscription.unsubscribe();
+  } catch {
+    return () => {};
+  }
 }
 
 export async function register(
   name: string,
   email: string,
-  password: string
-): Promise<{ ok: true; user: User } | { ok: false; error: string }> {
-  const users = loadUsers();
-  if (users.find((u) => u.email.toLowerCase() === email.toLowerCase())) {
-    return { ok: false, error: "Email already in use." };
-  }
+  password: string,
+  avatar = "🧑‍💻"
+): Promise<Result<User>> {
   if (password.length < 6) {
     return { ok: false, error: "Password must be at least 6 characters." };
   }
-  const passwordHash = await hashPassword(password);
-  const user: User = {
-    id: `user-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-    name: name.trim(),
-    email: email.trim().toLowerCase(),
-    passwordHash,
-    avatar: "🧑‍💻",
-    createdAt: new Date().toISOString(),
-    plan: "free",
-  };
-  saveUsers([...users, user]);
-  startSession(user.id);
-  return { ok: true, user };
+  try {
+    const supabase = supabaseBrowser();
+    const { data, error } = await supabase.auth.signUp({
+      email: email.trim().toLowerCase(),
+      password,
+      options: { data: { name: name.trim(), avatar } },
+    });
+    if (error) return { ok: false, error: error.message };
+    if (!data.user) return { ok: false, error: "Sign-up failed. Please try again." };
+    // With email confirmation enabled, signUp returns a user but no session.
+    if (!data.session) {
+      return { ok: false, error: "Check your inbox to confirm your email, then sign in." };
+    }
+    return { ok: true, user: await hydrate(data.user) };
+  } catch (err) {
+    return { ok: false, error: describe(err, "Could not reach Supabase.") };
+  }
 }
 
-export async function login(
-  email: string,
-  password: string
-): Promise<{ ok: true; user: User } | { ok: false; error: string }> {
-  const users = loadUsers();
-  const user = users.find((u) => u.email.toLowerCase() === email.toLowerCase());
-  if (!user) return { ok: false, error: "No account found with that email." };
-  const hash = await hashPassword(password);
-  if (hash !== user.passwordHash) return { ok: false, error: "Incorrect password." };
-  startSession(user.id);
-  return { ok: true, user };
+export async function login(email: string, password: string): Promise<Result<User>> {
+  try {
+    const supabase = supabaseBrowser();
+    const { data, error } = await supabase.auth.signInWithPassword({
+      email: email.trim().toLowerCase(),
+      password,
+    });
+    if (error) return { ok: false, error: error.message };
+    if (!data.user) return { ok: false, error: "Sign-in failed. Please try again." };
+    return { ok: true, user: await hydrate(data.user) };
+  } catch (err) {
+    return { ok: false, error: describe(err, "Could not reach Supabase.") };
+  }
 }
 
-function startSession(userId: string) {
-  const session: Session = {
-    userId,
-    expiresAt: Date.now() + 1000 * 60 * 60 * 24 * 7, // 7 days
-  };
-  localStorage.setItem(SESSION_KEY, JSON.stringify(session));
-}
-
-export function logout() {
-  localStorage.removeItem(SESSION_KEY);
+export async function logout() {
+  try {
+    await supabaseBrowser().auth.signOut();
+  } catch {
+    /* already signed out, or Supabase unreachable */
+  }
 }
 
 export async function updateProfile(
   userId: string,
   updates: Partial<Pick<User, "name" | "avatar" | "email">>
-): Promise<{ ok: true } | { ok: false; error: string }> {
-  const users = loadUsers();
-  const idx = users.findIndex((u) => u.id === userId);
-  if (idx === -1) return { ok: false, error: "User not found." };
-  if (updates.email) {
-    const conflict = users.find(
-      (u) => u.email.toLowerCase() === updates.email!.toLowerCase() && u.id !== userId
-    );
-    if (conflict) return { ok: false, error: "Email already in use." };
+): Promise<Result> {
+  try {
+    const supabase = supabaseBrowser();
+
+    // Email lives on auth.users and changing it goes through the auth server,
+    // which may require confirmation depending on project settings.
+    if (updates.email) {
+      const { error } = await supabase.auth.updateUser({ email: updates.email.trim().toLowerCase() });
+      if (error) return { ok: false, error: error.message };
+    }
+
+    const profilePatch: Record<string, string> = {};
+    if (updates.name !== undefined) profilePatch.name = updates.name.trim();
+    if (updates.avatar !== undefined) profilePatch.avatar = updates.avatar;
+
+    if (Object.keys(profilePatch).length > 0) {
+      const { error } = await supabase.from("profiles").update(profilePatch).eq("id", userId);
+      if (error) return { ok: false, error: error.message };
+    }
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: describe(err, "Could not reach Supabase.") };
   }
-  users[idx] = { ...users[idx], ...updates };
-  saveUsers(users);
-  return { ok: true };
 }
 
 export async function changePassword(
   userId: string,
   current: string,
   next: string
-): Promise<{ ok: true } | { ok: false; error: string }> {
-  const users = loadUsers();
-  const idx = users.findIndex((u) => u.id === userId);
-  if (idx === -1) return { ok: false, error: "User not found." };
-  const currentHash = await hashPassword(current);
-  if (currentHash !== users[idx].passwordHash) return { ok: false, error: "Current password is wrong." };
+): Promise<Result> {
   if (next.length < 6) return { ok: false, error: "New password must be at least 6 characters." };
-  users[idx].passwordHash = await hashPassword(next);
-  saveUsers(users);
-  return { ok: true };
+  try {
+    const supabase = supabaseBrowser();
+    const { data: userData } = await supabase.auth.getUser();
+    const email = userData.user?.email;
+    if (!email) return { ok: false, error: "You are not signed in." };
+
+    // Supabase does not verify the old password on update, so prove it here
+    // before allowing the change.
+    const { error: reauthError } = await supabase.auth.signInWithPassword({ email, password: current });
+    if (reauthError) return { ok: false, error: "Current password is wrong." };
+
+    const { error } = await supabase.auth.updateUser({ password: next });
+    if (error) return { ok: false, error: error.message };
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: describe(err, "Could not reach Supabase.") };
+  }
 }
 
 export const AVATAR_OPTIONS = ["🧑‍💻", "👩‍🔬", "🧑‍🎓", "👨‍💼", "🧙", "🦸", "🤖", "🎯", "🦊", "🐉", "🌊", "⚡"];

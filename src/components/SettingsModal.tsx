@@ -1,54 +1,150 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { User, updateProfile, changePassword, logout, AVATAR_OPTIONS } from "../store/auth";
 import {
   Provider,
   ProviderModel,
-  loadProviders,
-  saveProviders,
+  fetchProviders,
+  saveProviderSettings,
+  saveProviderModels,
+  storeApiKey,
+  deleteApiKey,
   addProvider,
-  updateProvider,
   deleteProvider,
   maskKey,
 } from "../store/providers";
 import { AGENTS } from "../data/agents";
-import { AgentBinding, loadBindings, setBinding } from "../store/agent-config";
+import { AgentBinding, fetchBindings, loadBindings, setBinding } from "../store/agent-config";
+import { REPLY_TOKENS } from "../lib/debate";
 
 /**
  * Asks the server to list the models a provider actually exposes. A successful
  * listing is also the connection test — it proves the key authenticates.
  */
 async function fetchLiveModels(
-  provider: Provider
-): Promise<{ ok: true; models: ProviderModel[] } | { ok: false; error: string }> {
+  provider: Provider,
+  /** An unsaved key, so a new one can be verified before it is stored. */
+  draftKey?: string
+): Promise<
+  | { ok: true; models: ProviderModel[]; verified: boolean }
+  | { ok: false; error: string }
+> {
   try {
     const res = await fetch("/api/models", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        provider: {
-          id: provider.id,
-          name: provider.name,
-          baseUrl: provider.baseUrl,
-          apiKey: provider.apiKey,
-        },
+        provider: { id: provider.id, name: provider.name, baseUrl: provider.baseUrl },
+        apiKey: draftKey,
       }),
     });
     const json = await res.json();
     if (!res.ok || !json.ok) return { ok: false, error: json.error || `Request failed (${res.status})` };
     const models: ProviderModel[] = (json.models ?? []).map(
-      (m: { id: string; name: string; contextWindow: number }) => ({
+      (m: { id: string; name: string; contextWindow: number; isReasoning?: boolean; isFree?: boolean; isGated?: boolean }) => ({
         id: m.id,
         name: m.name,
         contextWindow: m.contextWindow,
-        isEnabled: provider.models.find((existing) => existing.id === m.id)?.isEnabled ?? false,
+        isReasoning: m.isReasoning,
+        isFree: m.isFree,
+        isGated: m.isGated,
+        // A freshly listed model defaults to on when the provider had no
+        // catalogue yet, so the picker is usable straight after a sync. A
+        // gated model is excluded however cheap it looks — it is free and
+        // near the top of Mistral's catalogue, and it 403s.
+        isEnabled:
+          provider.models.find((existing) => existing.id === m.id)?.isEnabled ??
+          (provider.models.length === 0 && (m.isFree ?? false) && !m.isGated),
       })
     );
-    return { ok: true, models };
+    return { ok: true, models, verified: json.verified !== false };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : "Could not reach the provider" };
   }
+}
+
+/**
+ * Actually calls a model with a one-word prompt.
+ *
+ * A provider listing a model is not a promise that it will serve it — OpenCode
+ * advertises contributor-tier models that answer "Model is unavailable", and
+ * OpenRouter free models come and go. The only reliable check is a real call.
+ */
+async function testModel(
+  provider: Provider,
+  model: string
+): Promise<{ ok: true; reply: string } | { ok: false; error: string }> {
+  try {
+    const res = await fetch("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        provider: { id: provider.id, name: provider.name, baseUrl: provider.baseUrl },
+        model,
+        system: "Reply with exactly one short word.",
+        messages: [{ role: "user", content: "Say hello." }],
+        // Exactly the budget a real turn gets. A smaller one would let a
+        // reasoning model fail the test while working fine in a debate —
+        // the test must not be stricter than the thing it is testing.
+        maxTokens: REPLY_TOKENS,
+        temperature: 0,
+      }),
+    });
+
+    if (!res.ok || !res.body) {
+      const body = await res.json().catch(() => null);
+      return { ok: false, error: body?.error || `Request failed (${res.status})` };
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let reply = "";
+    let error = "";
+
+    outer: while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let i: number;
+      while ((i = buffer.indexOf("\n")) >= 0) {
+        const line = buffer.slice(0, i);
+        buffer = buffer.slice(i + 1);
+        if (!line.trim()) continue;
+        try {
+          const event = JSON.parse(line);
+          if (event.type === "delta") reply += event.text;
+          if (event.type === "error") { error = event.message; break outer; }
+          if (event.type === "done") break outer;
+        } catch {
+          /* partial line */
+        }
+      }
+    }
+    await reader.cancel().catch(() => {});
+
+    if (error) return { ok: false, error };
+    if (!reply.trim()) return { ok: false, error: "Answered, but with no text." };
+    return { ok: true, reply: reply.trim().slice(0, 60) };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : "Could not reach the provider" };
+  }
+}
+
+/** The model an agent should fall back to when its provider changes. */
+function defaultModelFor(provider: Provider | undefined): string {
+  if (!provider || provider.models.length === 0) return "";
+  const enabled = provider.models.filter((m) => m.isEnabled);
+  const pool = (enabled.length > 0 ? enabled : provider.models).filter((m) => !m.isGated);
+  if (pool.length === 0) return "";
+  return (pool.find((m) => m.isFree) ?? pool[0]).id;
+}
+
+function formatContext(tokens: number): string {
+  if (!tokens) return "";
+  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(tokens % 1_000_000 === 0 ? 0 : 1)}M ctx`;
+  return `${Math.round(tokens / 1000)}k ctx`;
 }
 
 interface SettingsModalProps {
@@ -71,10 +167,21 @@ export default function SettingsModal({ user, onClose, onLogout, onUserUpdate }:
     >
       <div
         className="w-full flex overflow-hidden rounded-2xl"
-        style={{ maxWidth: 780, height: 560, background: "var(--card)", border: "1px solid var(--border)", boxShadow: "0 0 80px rgba(0,0,0,0.6)" }}
+        style={{
+          // Providers and Models both lay out a key field, a base URL, a model
+          // picker and a test button on one row. At the old 780px those rows
+          // wrapped into an unreadable stack, so the shell is sized to the
+          // widest tab and then capped against the viewport.
+          maxWidth: 1120,
+          height: "min(86vh, 780px)",
+          position: "relative",
+          background: "var(--card)",
+          border: "1px solid var(--border)",
+          boxShadow: "0 0 80px rgba(0,0,0,0.6)",
+        }}
       >
         {/* Left nav */}
-        <div className="flex flex-col border-r" style={{ width: 180, minWidth: 180, background: "var(--muted)", borderColor: "var(--border)" }}>
+        <div className="flex flex-col border-r" style={{ width: 200, minWidth: 200, background: "var(--muted)", borderColor: "var(--border)" }}>
           <div className="p-4 border-b" style={{ borderColor: "var(--border)" }}>
             <div className="text-base font-semibold" style={{ fontFamily: "'Outfit', sans-serif", color: "var(--foreground)" }}>Settings</div>
             <div className="text-sm mt-0.5" style={{ color: "var(--muted-foreground)", fontFamily: "'JetBrains Mono', monospace", fontSize: 11 }}>
@@ -129,8 +236,8 @@ export default function SettingsModal({ user, onClose, onLogout, onUserUpdate }:
         {/* Close button */}
         <button
           onClick={onClose}
-          className="absolute top-4 right-4 rounded-lg w-8 h-8 flex items-center justify-center transition-all hover:bg-white/10"
-          style={{ background: "transparent", border: "none", color: "var(--muted-foreground)", cursor: "pointer", position: "absolute" }}
+          className="absolute top-3 right-3 z-20 rounded-lg w-8 h-8 flex items-center justify-center transition-all hover:opacity-70"
+          style={{ background: "var(--muted)", border: "1px solid var(--border)", color: "var(--muted-foreground)", cursor: "pointer" }}
         >
           ✕
         </button>
@@ -229,57 +336,105 @@ function ProfileTab({ user, onUserUpdate }: { user: User; onUserUpdate: (u: User
 /* ── Providers Tab ── */
 function ProvidersTab() {
   const [providers, setProviders] = useState<Provider[]>([]);
+  const [loading, setLoading] = useState(true);
   const [editId, setEditId] = useState<string | null>(null);
   const [showAddForm, setShowAddForm] = useState(false);
-  const [showKeys, setShowKeys] = useState<Record<string, boolean>>({});
+  const [keyDrafts, setKeyDrafts] = useState<Record<string, string>>({});
   const [testStatus, setTestStatus] = useState<Record<string, "idle" | "testing" | "ok" | "fail">>({});
   const [testError, setTestError] = useState<Record<string, string>>({});
 
-  useEffect(() => { setProviders(loadProviders()); }, []);
+  const reload = useCallback(async () => {
+    setProviders(await fetchProviders());
+    setLoading(false);
+  }, []);
 
-  function save(updated: Provider[]) {
-    setProviders(updated);
-    saveProviders(updated);
+  useEffect(() => { void reload(); }, [reload]);
+
+  async function toggleEnabled(p: Provider) {
+    const next = { ...p, isEnabled: !p.isEnabled };
+    setProviders((list) => list.map((x) => (x.id === p.id ? next : x)));
+    await saveProviderSettings(next);
   }
 
-  function toggleEnabled(id: string) {
-    save(providers.map((p) => (p.id === id ? { ...p, isEnabled: !p.isEnabled } : p)));
+  async function saveBaseUrl(p: Provider, baseUrl: string) {
+    const next = { ...p, baseUrl };
+    setProviders((list) => list.map((x) => (x.id === p.id ? next : x)));
+    await saveProviderSettings(next);
   }
 
-  function setKey(id: string, key: string) {
-    save(providers.map((p) => (p.id === id ? { ...p, apiKey: key } : p)));
+  /** Sends the typed key to the server, which encrypts it into Vault. */
+  async function saveKey(p: Provider) {
+    const draft = (keyDrafts[p.id] ?? "").trim();
+    if (!draft) return;
+    setTestStatus((s) => ({ ...s, [p.id]: "testing" }));
+    setTestError((s) => ({ ...s, [p.id]: "" }));
+
+    const result = await storeApiKey(p.id, draft, p.baseUrl, p.name);
+    if (!result.ok) {
+      setTestStatus((s) => ({ ...s, [p.id]: "fail" }));
+      setTestError((s) => ({ ...s, [p.id]: result.error }));
+      return;
+    }
+    // The plaintext is no longer needed anywhere in the browser.
+    setKeyDrafts((d) => ({ ...d, [p.id]: "" }));
+    setTestStatus((s) => ({ ...s, [p.id]: "idle" }));
+    setTestError((s) => ({ ...s, [p.id]: "Key saved to Supabase Vault." }));
+    await reload();
   }
 
-  function handleDelete(id: string) {
-    deleteProvider(id);
-    setProviders(loadProviders());
+  async function removeKey(p: Provider) {
+    await deleteApiKey(p.id);
+    setTestStatus((s) => ({ ...s, [p.id]: "idle" }));
+    setTestError((s) => ({ ...s, [p.id]: "" }));
+    await reload();
+  }
+
+  async function handleDelete(id: string) {
+    await deleteProvider(id);
+    await reload();
   }
 
   /**
-   * Really calls the provider. On success the model list is refreshed from the
-   * response, so the Models tab shows what the account can actually use.
+   * Really calls the provider. Tests the untyped-but-unsaved draft key when
+   * there is one, otherwise the key already in Vault. On success the model
+   * list is refreshed from the response.
    */
-  async function testConnection(provider: Provider) {
-    setTestStatus((s) => ({ ...s, [provider.id]: "testing" }));
-    setTestError((s) => ({ ...s, [provider.id]: "" }));
+  async function testConnection(p: Provider) {
+    setTestStatus((s) => ({ ...s, [p.id]: "testing" }));
+    setTestError((s) => ({ ...s, [p.id]: "" }));
 
-    const result = await fetchLiveModels(provider);
+    const draft = (keyDrafts[p.id] ?? "").trim();
+    const result = await fetchLiveModels(p, draft || undefined);
     if (!result.ok) {
-      setTestStatus((s) => ({ ...s, [provider.id]: "fail" }));
-      setTestError((s) => ({ ...s, [provider.id]: result.error }));
+      setTestStatus((s) => ({ ...s, [p.id]: "fail" }));
+      setTestError((s) => ({ ...s, [p.id]: result.error }));
       return;
     }
 
-    setTestStatus((s) => ({ ...s, [provider.id]: "ok" }));
-    setTestError((s) => ({ ...s, [provider.id]: `${result.models.length} models available` }));
+    setTestStatus((s) => ({ ...s, [p.id]: "ok" }));
+    setTestError((s) => ({
+      ...s,
+      [p.id]: result.verified
+        ? `${result.models.length} models available`
+        : `${result.models.length} models available — this provider lists them publicly, so the key itself is only checked on first use`,
+    }));
     if (result.models.length > 0) {
-      save(providers.map((p) => (p.id === provider.id ? { ...p, models: result.models } : p)));
+      await saveProviderModels(p.id, result.models, p);
+      await reload();
     }
+  }
+
+  if (loading) {
+    return (
+      <div className="p-6 text-base" style={{ color: "var(--muted-foreground)", fontFamily: "'Outfit', sans-serif" }}>
+        Loading providers…
+      </div>
+    );
   }
 
   return (
     <div className="p-6">
-      <div className="flex items-center justify-between mb-5">
+      <div className="flex items-center justify-between mb-2 pr-10">
         <h2 className="text-lg font-bold" style={{ fontFamily: "'Fraunces', serif", color: "var(--foreground)" }}>API Providers</h2>
         <button
           onClick={() => setShowAddForm(true)}
@@ -289,10 +444,13 @@ function ProvidersTab() {
           + Add Provider
         </button>
       </div>
+      <p className="text-sm mb-5" style={{ color: "var(--muted-foreground)", fontFamily: "'Outfit', sans-serif" }}>
+        Keys are encrypted into Supabase Vault the moment you save them. They are never sent back to the browser — only the last four characters are shown.
+      </p>
 
       {showAddForm && (
         <AddProviderForm
-          onAdd={(p) => { addProvider(p); setProviders(loadProviders()); setShowAddForm(false); }}
+          onAdd={async (input) => { await addProvider(input); await reload(); setShowAddForm(false); }}
           onCancel={() => setShowAddForm(false)}
         />
       )}
@@ -300,7 +458,6 @@ function ProvidersTab() {
       <div className="space-y-3">
         {providers.map((p) => {
           const isEditing = editId === p.id;
-          const showKey = showKeys[p.id];
           const status = testStatus[p.id];
 
           return (
@@ -313,59 +470,59 @@ function ProvidersTab() {
               <div className="flex items-center gap-3 px-4 py-3">
                 <span style={{ fontSize: 20 }}>{p.icon}</span>
                 <div className="flex-1 min-w-0">
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 flex-wrap">
                     <span className="text-base font-semibold" style={{ color: "var(--foreground)", fontFamily: "'Outfit', sans-serif" }}>{p.name}</span>
                     {p.isBuiltIn && (
                       <span className="text-sm px-1.5 py-0.5 rounded" style={{ background: "var(--secondary)", color: "var(--muted-foreground)", fontFamily: "'JetBrains Mono', monospace", fontSize: 11 }}>built-in</span>
+                    )}
+                    {p.hasKey && (
+                      <span className="text-sm px-1.5 py-0.5 rounded" style={{ background: "#10b98118", color: "#10b981", fontFamily: "'JetBrains Mono', monospace", fontSize: 11 }}>
+                        key {maskKey(p.lastFour)}
+                      </span>
+                    )}
+                    {!p.hasKey && p.hasServerKey && (
+                      <span className="text-sm px-1.5 py-0.5 rounded" style={{ background: "var(--secondary)", color: "var(--muted-foreground)", fontFamily: "'JetBrains Mono', monospace", fontSize: 11 }}>server key</span>
                     )}
                     {status === "testing" && <span className="text-sm" style={{ color: "var(--muted-foreground)" }}>Testing…</span>}
                     {status === "ok" && <span className="text-sm" style={{ color: "#10b981" }}>✓ Connected</span>}
                     {status === "fail" && <span className="text-sm" style={{ color: "#f43f5e" }}>✗ Failed</span>}
                   </div>
-                  <div className="text-sm mt-0.5" style={{ color: "var(--muted-foreground)", fontFamily: "'JetBrains Mono', monospace", fontSize: 12 }}>{p.baseUrl}</div>
+                  <div className="text-sm mt-0.5 truncate" style={{ color: "var(--muted-foreground)", fontFamily: "'JetBrains Mono', monospace", fontSize: 12 }}>{p.baseUrl}</div>
                 </div>
                 <div className="flex items-center gap-2">
-                  <Toggle value={p.isEnabled} onChange={() => toggleEnabled(p.id)} color={p.color} />
+                  <Toggle value={p.isEnabled} onChange={() => toggleEnabled(p)} color={p.color} />
                   <button
                     onClick={() => setEditId(isEditing ? null : p.id)}
-                    className="rounded-lg px-2 py-1 text-sm transition-all"
-                    style={{ background: "var(--secondary)", color: "var(--muted-foreground)", border: "none", cursor: "pointer", fontFamily: "'JetBrains Mono', monospace", fontSize: 12 }}
+                    className="rounded-lg px-2 py-1.5 text-sm"
+                    style={{ background: "var(--secondary)", border: "none", color: "var(--muted-foreground)", cursor: "pointer" }}
                   >
-                    {isEditing ? "Done" : "Edit"}
+                    {isEditing ? "▲" : "▼"}
                   </button>
-                  {!p.isBuiltIn && (
-                    <button
-                      onClick={() => handleDelete(p.id)}
-                      className="rounded-lg px-2 py-1 text-sm"
-                      style={{ background: "#f43f5e18", color: "#f43f5e", border: "none", cursor: "pointer", fontFamily: "'JetBrains Mono', monospace", fontSize: 12 }}
-                    >
-                      ✕
-                    </button>
-                  )}
                 </div>
               </div>
 
-              {/* Edit panel */}
+              {/* Body */}
               {isEditing && (
-                <div className="px-4 pb-4 border-t space-y-3" style={{ borderColor: "var(--border)" }}>
-                  <div className="pt-3">
-                    <label className="text-sm block mb-1" style={{ color: "var(--muted-foreground)", fontFamily: "'JetBrains Mono', monospace", fontSize: 12 }}>API KEY</label>
+                <div className="px-4 pb-4 space-y-3 border-t pt-3" style={{ borderColor: "var(--border)" }}>
+                  <div>
+                    <label className="text-sm block mb-1" style={{ color: "var(--muted-foreground)", fontFamily: "'Outfit', sans-serif" }}>API Key</label>
                     <div className="flex gap-2">
                       <input
-                        type={showKey ? "text" : "password"}
-                        value={p.apiKey}
-                        onChange={(e) => setKey(p.id, e.target.value)}
-                        placeholder="sk-..."
-                        className="flex-1 rounded-lg px-3 py-2 text-base outline-none"
+                        type="password"
+                        autoComplete="off"
+                        value={keyDrafts[p.id] ?? ""}
+                        onChange={(e) => setKeyDrafts((d) => ({ ...d, [p.id]: e.target.value }))}
+                        placeholder={p.hasKey ? `Stored — ${maskKey(p.lastFour)}` : "sk-..."}
+                        className="flex-1 rounded-lg px-3 py-2 outline-none"
                         style={{ background: "var(--background)", border: "1px solid var(--border)", color: "var(--foreground)", fontFamily: "'JetBrains Mono', monospace", fontSize: 13 }}
                       />
                       <button
-                        type="button"
-                        onClick={() => setShowKeys((s) => ({ ...s, [p.id]: !s[p.id] }))}
-                        className="rounded-lg px-3 text-sm"
-                        style={{ background: "var(--secondary)", border: "none", color: "var(--muted-foreground)", cursor: "pointer" }}
+                        onClick={() => saveKey(p)}
+                        disabled={!(keyDrafts[p.id] ?? "").trim()}
+                        className="rounded-lg px-3 py-2 text-sm font-medium whitespace-nowrap"
+                        style={{ background: "var(--primary)", color: "#fff", border: "none", cursor: (keyDrafts[p.id] ?? "").trim() ? "pointer" : "not-allowed", opacity: (keyDrafts[p.id] ?? "").trim() ? 1 : 0.5, fontFamily: "'Outfit', sans-serif" }}
                       >
-                        {showKey ? "🙈" : "👁"}
+                        Save key
                       </button>
                       <button
                         onClick={() => testConnection(p)}
@@ -374,36 +531,49 @@ function ProvidersTab() {
                         style={{ background: p.color + "22", color: p.color, border: `1px solid ${p.color}40`, cursor: status === "testing" ? "wait" : "pointer", fontFamily: "'Outfit', sans-serif" }}
                         title="Calls the provider and refreshes its model list"
                       >
-                        {status === "testing" ? "Testing…" : "Test & sync models"}
+                        {status === "testing" ? "Testing…" : "Test & sync"}
                       </button>
                     </div>
-                    {p.apiKey && (
-                      <p className="text-sm mt-1" style={{ color: "var(--muted-foreground)", fontFamily: "'JetBrains Mono', monospace", fontSize: 11 }}>
-                        Stored: {maskKey(p.apiKey)}
-                      </p>
-                    )}
                     {testError[p.id] && (
-                      <p className="text-sm mt-1" style={{ color: status === "ok" ? "#10b981" : "#f43f5e", fontFamily: "'JetBrains Mono', monospace", fontSize: 11 }}>
+                      <p className="text-sm mt-1" style={{ color: status === "fail" ? "#f43f5e" : "#10b981", fontFamily: "'JetBrains Mono', monospace", fontSize: 11 }}>
                         {testError[p.id]}
                       </p>
                     )}
-                    {!p.apiKey && (
+                    {p.hasKey && (
+                      <button
+                        onClick={() => removeKey(p)}
+                        className="text-sm mt-2"
+                        style={{ background: "none", border: "none", color: "#f43f5e", cursor: "pointer", fontFamily: "'Outfit', sans-serif", padding: 0 }}
+                      >
+                        Remove stored key
+                      </button>
+                    )}
+                    {!p.hasKey && p.hasServerKey && (
                       <p className="text-sm mt-1" style={{ color: "var(--muted-foreground)", fontFamily: "'Outfit', sans-serif", fontSize: 12 }}>
-                        Leave blank to use the server-side key for this provider, if one is set.
+                        This deployment has a server-side key for {p.name}. Save your own to use it instead.
                       </p>
                     )}
                   </div>
 
+                  <div>
+                    <label className="text-sm block mb-1" style={{ color: "var(--muted-foreground)", fontFamily: "'Outfit', sans-serif" }}>Base URL</label>
+                    <input
+                      value={p.baseUrl}
+                      onChange={(e) => setProviders((list) => list.map((x) => (x.id === p.id ? { ...x, baseUrl: e.target.value } : x)))}
+                      onBlur={(e) => saveBaseUrl(p, e.target.value)}
+                      className="w-full rounded-lg px-3 py-2 outline-none"
+                      style={{ background: "var(--background)", border: "1px solid var(--border)", color: "var(--foreground)", fontFamily: "'JetBrains Mono', monospace", fontSize: 13 }}
+                    />
+                  </div>
+
                   {!p.isBuiltIn && (
-                    <div>
-                      <label className="text-sm block mb-1" style={{ color: "var(--muted-foreground)", fontFamily: "'JetBrains Mono', monospace", fontSize: 12 }}>BASE URL</label>
-                      <input
-                        value={p.baseUrl}
-                        onChange={(e) => save(providers.map((pr) => (pr.id === p.id ? { ...pr, baseUrl: e.target.value } : pr)))}
-                        className="w-full rounded-lg px-3 py-2 text-base outline-none"
-                        style={{ background: "var(--background)", border: "1px solid var(--border)", color: "var(--foreground)", fontFamily: "'JetBrains Mono', monospace", fontSize: 13 }}
-                      />
-                    </div>
+                    <button
+                      onClick={() => handleDelete(p.id)}
+                      className="text-sm"
+                      style={{ background: "none", border: "none", color: "#f43f5e", cursor: "pointer", fontFamily: "'Outfit', sans-serif", padding: 0 }}
+                    >
+                      Delete provider
+                    </button>
                   )}
                 </div>
               )}
@@ -416,53 +586,46 @@ function ProvidersTab() {
 }
 
 /* ── Add Provider Form ── */
-function AddProviderForm({ onAdd, onCancel }: { onAdd: (p: Omit<Provider, "id" | "isBuiltIn">) => void; onCancel: () => void }) {
+function AddProviderForm({
+  onAdd,
+  onCancel,
+}: {
+  onAdd: (input: { name: string; baseUrl: string; apiKey: string }) => void;
+  onCancel: () => void;
+}) {
   const [name, setName] = useState("");
   const [baseUrl, setBaseUrl] = useState("");
   const [apiKey, setApiKey] = useState("");
-  const [color, setColor] = useState("#7c3aed");
-  const COLORS = ["#7c3aed", "#0ea5e9", "#10b981", "#f59e0b", "#f43f5e", "#06b6d4", "#a855f7"];
 
-  function handleAdd() {
-    if (!name.trim() || !baseUrl.trim()) return;
-    onAdd({
-      name: name.trim(),
-      baseUrl: baseUrl.trim(),
-      apiKey,
-      color,
-      icon: "🔌",
-      isEnabled: true,
-      models: [],
-    });
-  }
+  const ready = name.trim() && baseUrl.trim() && apiKey.trim();
 
   return (
-    <div className="rounded-xl p-4 mb-4 space-y-3" style={{ background: "var(--muted)", border: "1px solid var(--primary)40" }}>
+    <div className="rounded-xl p-4 mb-4 space-y-3" style={{ background: "var(--muted)", border: "1px solid var(--border)" }}>
       <div className="text-base font-semibold" style={{ fontFamily: "'Outfit', sans-serif", color: "var(--foreground)" }}>New Provider</div>
-
       <div className="grid grid-cols-2 gap-3">
-        <Field label="NAME">
+        <div>
+          <label className="text-sm block mb-1" style={{ color: "var(--muted-foreground)", fontFamily: "'Outfit', sans-serif" }}>Name</label>
           <input value={name} onChange={(e) => setName(e.target.value)} placeholder="My Provider" className="w-full rounded-lg px-3 py-2 text-base outline-none" style={{ background: "var(--background)", border: "1px solid var(--border)", color: "var(--foreground)", fontFamily: "'Outfit', sans-serif" }} />
-        </Field>
-        <Field label="COLOR">
-          <div className="flex gap-1.5">
-            {COLORS.map((c) => (
-              <button key={c} type="button" onClick={() => setColor(c)} className="rounded-full transition-all" style={{ width: 24, height: 24, background: c, border: color === c ? "3px solid #fff" : "3px solid transparent", cursor: "pointer" }} />
-            ))}
-          </div>
-        </Field>
+        </div>
+        <div>
+          <label className="text-sm block mb-1" style={{ color: "var(--muted-foreground)", fontFamily: "'Outfit', sans-serif" }}>Base URL</label>
+          <input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="https://api.example.com/v1" className="w-full rounded-lg px-3 py-2 outline-none" style={{ background: "var(--background)", border: "1px solid var(--border)", color: "var(--foreground)", fontFamily: "'JetBrains Mono', monospace", fontSize: 13 }} />
+        </div>
       </div>
-
-      <Field label="BASE URL (OpenAI-compatible)">
-        <input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="https://api.example.com/v1" className="w-full rounded-lg px-3 py-2 text-base outline-none" style={{ background: "var(--background)", border: "1px solid var(--border)", color: "var(--foreground)", fontFamily: "'JetBrains Mono', monospace", fontSize: 13 }} />
-      </Field>
-
-      <Field label="API KEY (optional)">
-        <input type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder="sk-..." className="w-full rounded-lg px-3 py-2 text-base outline-none" style={{ background: "var(--background)", border: "1px solid var(--border)", color: "var(--foreground)", fontFamily: "'JetBrains Mono', monospace", fontSize: 13 }} />
-      </Field>
-
+      <p className="text-sm" style={{ color: "var(--muted-foreground)", fontFamily: "'Outfit', sans-serif", fontSize: 12 }}>
+        Any endpoint speaking the OpenAI <code>/chat/completions</code> format works.
+      </p>
+      <div>
+        <label className="text-sm block mb-1" style={{ color: "var(--muted-foreground)", fontFamily: "'Outfit', sans-serif" }}>API Key</label>
+        <input type="password" autoComplete="off" value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder="sk-..." className="w-full rounded-lg px-3 py-2 outline-none" style={{ background: "var(--background)", border: "1px solid var(--border)", color: "var(--foreground)", fontFamily: "'JetBrains Mono', monospace", fontSize: 13 }} />
+      </div>
       <div className="flex gap-2">
-        <button onClick={handleAdd} disabled={!name.trim() || !baseUrl.trim()} className="rounded-xl px-5 py-2 text-sm font-medium" style={{ background: "var(--primary)", color: "#fff", border: "none", cursor: "pointer", fontFamily: "'Outfit', sans-serif" }}>
+        <button
+          onClick={() => ready && onAdd({ name: name.trim(), baseUrl: baseUrl.trim(), apiKey: apiKey.trim() })}
+          disabled={!ready}
+          className="rounded-xl px-5 py-2 text-sm font-medium"
+          style={{ background: "var(--primary)", color: "#fff", border: "none", cursor: ready ? "pointer" : "not-allowed", opacity: ready ? 1 : 0.5, fontFamily: "'Outfit', sans-serif" }}
+        >
           Add Provider
         </button>
         <button onClick={onCancel} className="rounded-xl px-5 py-2 text-sm" style={{ background: "transparent", color: "var(--muted-foreground)", border: "1px solid var(--border)", cursor: "pointer", fontFamily: "'Outfit', sans-serif" }}>
@@ -474,85 +637,332 @@ function AddProviderForm({ onAdd, onCancel }: { onAdd: (p: Omit<Provider, "id" |
 }
 
 /* ── Models Tab ── */
+/**
+ * A searchable model list.
+ *
+ * A raw `<select>` of a provider's catalogue is unusable once a sync pulls in
+ * four hundred models, and it hides the two things that decide whether a model
+ * is a good debater here: what it costs, and whether it reasons.
+ */
+function ModelPicker({
+  provider,
+  value,
+  onChange,
+  color,
+}: {
+  provider: Provider | undefined;
+  value: string;
+  onChange: (modelId: string) => void;
+  color: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [freeOnly, setFreeOnly] = useState(false);
+  const boxRef = useRef<HTMLDivElement>(null);
+
+  const models = provider?.models ?? [];
+  const selected = models.find((m) => m.id === value);
+
+  useEffect(() => {
+    if (!open) return;
+    function onDocClick(e: MouseEvent) {
+      if (!boxRef.current?.contains(e.target as Node)) setOpen(false);
+    }
+    function onKey(e: KeyboardEvent) {
+      if (e.key === "Escape") setOpen(false);
+    }
+    document.addEventListener("mousedown", onDocClick);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDocClick);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  const hasFree = models.some((m) => m.isFree);
+  const needle = query.trim().toLowerCase();
+  const matches = models
+    .filter((m) => (freeOnly ? m.isFree : true))
+    .filter((m) => !needle || m.id.toLowerCase().includes(needle) || m.name.toLowerCase().includes(needle))
+    // Enabled models first — those are the ones the user curated.
+    .sort((a, b) => Number(b.isEnabled) - Number(a.isEnabled));
+
+  return (
+    <div ref={boxRef} className="relative flex-1 min-w-0">
+      <button
+        type="button"
+        onClick={() => { setOpen((v) => !v); setQuery(""); }}
+        className="w-full flex items-center gap-2 rounded-lg px-2 py-1.5 text-left outline-none"
+        style={{ background: "var(--background)", border: "1px solid var(--border)", cursor: "pointer" }}
+      >
+        <span
+          className="flex-1 min-w-0 truncate"
+          style={{
+            color: value ? "var(--foreground)" : "#f43f5e",
+            fontFamily: "'JetBrains Mono', monospace",
+            fontSize: 12,
+          }}
+        >
+          {value || "No model selected"}
+        </span>
+        {selected?.isFree && <Tag text="free" color="#10b981" />}
+        {selected?.isGated && <Tag text="needs opt-in" color="#f43f5e" />}
+        {selected?.isReasoning && <Tag text="reasons" color="#f59e0b" />}
+        <span style={{ color: "var(--muted-foreground)", fontSize: 10 }}>▾</span>
+      </button>
+
+      {open && (
+        <div
+          className="absolute left-0 right-0 z-10 mt-1 rounded-lg overflow-hidden"
+          style={{ background: "var(--card)", border: "1px solid var(--border)", boxShadow: "0 12px 32px rgba(0,0,0,0.5)" }}
+        >
+          <div className="flex items-center gap-2 p-2 border-b" style={{ borderColor: "var(--border)" }}>
+            <input
+              autoFocus
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder={`Search ${models.length} models…`}
+              className="flex-1 min-w-0 rounded px-2 py-1 outline-none text-sm"
+              style={{ background: "var(--background)", border: "1px solid var(--border)", color: "var(--foreground)", fontFamily: "'Outfit', sans-serif" }}
+            />
+            {hasFree && (
+              <button
+                type="button"
+                onClick={() => setFreeOnly((v) => !v)}
+                className="rounded px-2 py-1 text-sm whitespace-nowrap"
+                style={{
+                  background: freeOnly ? "#10b98122" : "transparent",
+                  color: freeOnly ? "#10b981" : "var(--muted-foreground)",
+                  border: `1px solid ${freeOnly ? "#10b98140" : "var(--border)"}`,
+                  cursor: "pointer",
+                  fontFamily: "'JetBrains Mono', monospace",
+                  fontSize: 11,
+                }}
+              >
+                free only
+              </button>
+            )}
+          </div>
+
+          <div style={{ maxHeight: 220, overflowY: "auto" }}>
+            {matches.length === 0 && (
+              <div className="px-3 py-3 text-sm" style={{ color: "var(--muted-foreground)", fontFamily: "'Outfit', sans-serif" }}>
+                {models.length === 0
+                  ? "No catalogue yet — sync this provider below."
+                  : "Nothing matches that search."}
+              </div>
+            )}
+            {matches.map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => { onChange(m.id); setOpen(false); }}
+                className="w-full text-left px-3 py-2 flex items-center gap-2"
+                style={{
+                  background: m.id === value ? `${color}18` : "transparent",
+                  border: "none",
+                  borderBottom: "1px solid var(--border)",
+                  cursor: "pointer",
+                }}
+              >
+                <div className="flex-1 min-w-0">
+                  <div className="truncate text-sm" style={{ color: "var(--foreground)", fontFamily: "'Outfit', sans-serif" }}>
+                    {m.name}
+                  </div>
+                  <div className="truncate" style={{ color: "var(--muted-foreground)", fontFamily: "'JetBrains Mono', monospace", fontSize: 11 }}>
+                    {[formatContext(m.contextWindow), m.id].filter(Boolean).join(" · ")}
+                  </div>
+                </div>
+                {m.isFree && <Tag text="free" color="#10b981" />}
+                {m.isGated && <Tag text="needs opt-in" color="#f43f5e" />}
+                {m.isReasoning && <Tag text="reasons" color="#f59e0b" />}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Tag({ text, color }: { text: string; color: string }) {
+  return (
+    <span
+      className="rounded px-1.5 flex-shrink-0"
+      style={{ background: `${color}22`, color, fontFamily: "'JetBrains Mono', monospace", fontSize: 10, lineHeight: "16px" }}
+    >
+      {text}
+    </span>
+  );
+}
+
 function ModelsTab() {
   const [providers, setProviders] = useState<Provider[]>([]);
   const [bindings, setBindings] = useState<Record<string, AgentBinding>>({});
   const [syncing, setSyncing] = useState<Record<string, boolean>>({});
-  const [syncNote, setSyncNote] = useState<Record<string, string>>({});
+  const [syncNote, setSyncNote] = useState<Record<string, { text: string; bad?: boolean }>>({});
+  // agentId → the result of actually calling that agent's model.
+  const [probe, setProbe] = useState<Record<string, { state: "testing" | "ok" | "fail"; text: string }>>({});
+  const [testingAll, setTestingAll] = useState(false);
+  const autoSynced = useRef<Set<string>>(new Set());
 
   useEffect(() => {
-    setProviders(loadProviders());
+    fetchProviders().then(setProviders);
     setBindings(loadBindings());
+    fetchBindings().then(setBindings);
   }, []);
 
-  function save(updated: Provider[]) {
-    setProviders(updated);
-    saveProviders(updated);
-  }
+  /** Optimistic locally, then persisted to the user's Supabase row. */
+  const persist = useCallback(async (provider: Provider, models: ProviderModel[]) => {
+    setProviders((list) => list.map((p) => (p.id === provider.id ? { ...p, models } : p)));
+    await saveProviderModels(provider.id, models, provider);
+  }, []);
 
-  function toggleModel(providerId: string, modelId: string) {
-    save(
-      providers.map((p) =>
-        p.id === providerId
-          ? { ...p, models: p.models.map((m) => (m.id === modelId ? { ...m, isEnabled: !m.isEnabled } : m)) }
-          : p
-      )
+  /** Replaces a provider's model list with what its API reports right now. */
+  const syncModels = useCallback(
+    async (provider: Provider) => {
+      setSyncing((s) => ({ ...s, [provider.id]: true }));
+      setSyncNote((s) => ({ ...s, [provider.id]: { text: "" } }));
+
+      const result = await fetchLiveModels(provider);
+      setSyncing((s) => ({ ...s, [provider.id]: false }));
+
+      if (!result.ok) {
+        setSyncNote((s) => ({ ...s, [provider.id]: { text: result.error, bad: true } }));
+        return;
+      }
+      setSyncNote((s) => ({
+        ...s,
+        [provider.id]: {
+          text: result.verified
+            ? `Synced ${result.models.length} models · key verified`
+            : `Synced ${result.models.length} models · this provider lists models publicly, so the key is only checked on first use`,
+        },
+      }));
+      if (result.models.length > 0) await persist(provider, result.models);
+    },
+    [persist]
+  );
+
+  // A provider with a key but no synced catalogue is the state that leaves the
+  // picker empty, so fill it in once without making the user find the button.
+  useEffect(() => {
+    for (const p of providers) {
+      if (!p.isEnabled) continue;
+      if (!p.hasKey && !p.hasServerKey) continue;
+      if (autoSynced.current.has(p.id)) continue;
+      autoSynced.current.add(p.id);
+      void syncModels(p);
+    }
+  }, [providers, syncModels]);
+
+  function toggleModel(provider: Provider, modelId: string) {
+    void persist(
+      provider,
+      provider.models.map((m) => (m.id === modelId ? { ...m, isEnabled: !m.isEnabled } : m))
     );
   }
 
-  /** Replaces a provider's model list with what its API reports right now. */
-  async function syncModels(provider: Provider) {
-    setSyncing((s) => ({ ...s, [provider.id]: true }));
-    setSyncNote((s) => ({ ...s, [provider.id]: "" }));
-
-    const result = await fetchLiveModels(provider);
-    setSyncing((s) => ({ ...s, [provider.id]: false }));
-
-    if (!result.ok) {
-      setSyncNote((s) => ({ ...s, [provider.id]: result.error }));
-      return;
-    }
-    setSyncNote((s) => ({ ...s, [provider.id]: `Synced ${result.models.length} models` }));
-    if (result.models.length > 0) {
-      save(providers.map((p) => (p.id === provider.id ? { ...p, models: result.models } : p)));
-    }
+  async function rebind(agentId: string, updates: Partial<AgentBinding>) {
+    setBindings(await setBinding(agentId, updates));
+    // The old result describes the old model, so it must not linger.
+    setProbe((p) => { const next = { ...p }; delete next[agentId]; return next; });
   }
 
-  function rebind(agentId: string, updates: Partial<AgentBinding>) {
-    setBindings(setBinding(agentId, updates));
+  async function runProbe(agentId: string, provider: Provider | undefined, model: string) {
+    if (!provider || !model) return;
+    setProbe((p) => ({ ...p, [agentId]: { state: "testing", text: "" } }));
+    const result = await testModel(provider, model);
+    setProbe((p) => ({
+      ...p,
+      [agentId]: result.ok
+        ? { state: "ok", text: `replied "${result.reply}"` }
+        : { state: "fail", text: result.error },
+    }));
+  }
+
+  /** Sequential, not parallel — six simultaneous calls trip free-tier limits. */
+  async function probeAll() {
+    setTestingAll(true);
+    for (const agent of AGENTS) {
+      const binding = bindings[agent.id] ?? { providerId: agent.providerId, model: agent.model };
+      await runProbe(agent.id, providers.find((p) => p.id === binding.providerId), binding.model);
+    }
+    setTestingAll(false);
+  }
+
+  /**
+   * Switching provider must switch the model too. Carrying an OpenRouter model
+   * id over to Google leaves a binding that can only fail at debate time.
+   */
+  async function rebindProvider(agentId: string, providerId: string) {
+    const target = providers.find((p) => p.id === providerId);
+    await rebind(agentId, { providerId, model: defaultModelFor(target) });
+  }
+
+  // Two agents pointed at the same model share a name in the transcript, which
+  // makes "@Name" addressing ambiguous. Worth flagging where it is set.
+  const modelUse = new Map<string, number>();
+  for (const agent of AGENTS) {
+    const binding = bindings[agent.id];
+    if (binding?.model) modelUse.set(binding.model, (modelUse.get(binding.model) ?? 0) + 1);
   }
 
   return (
     <div className="p-6">
       <h2 className="text-lg font-bold mb-2" style={{ fontFamily: "'Fraunces', serif", color: "var(--foreground)" }}>Models</h2>
       <p className="text-sm mb-5" style={{ color: "var(--muted-foreground)", fontFamily: "'Outfit', sans-serif" }}>
-        Choose the provider and model behind each debater, and sync each provider&apos;s live catalogue.
+        Choose the provider and model behind each debater. Models tagged{" "}
+        <span style={{ color: "#f59e0b" }}>reasons</span> think before answering — they work here, but
+        each turn takes longer.
       </p>
 
       {/* Per-agent wiring */}
       <div className="mb-7">
-        <div className="text-sm font-semibold uppercase tracking-widest mb-3" style={{ color: "var(--muted-foreground)", fontFamily: "'JetBrains Mono', monospace", fontSize: 11 }}>
-          Agent Assignments
+        <div className="flex items-center gap-2 mb-3">
+          <div className="text-sm font-semibold uppercase tracking-widest" style={{ color: "var(--muted-foreground)", fontFamily: "'JetBrains Mono', monospace", fontSize: 11 }}>
+            Agent Assignments
+          </div>
+          <button
+            onClick={() => void probeAll()}
+            disabled={testingAll}
+            className="ml-auto rounded-lg px-2.5 py-1 text-sm font-medium"
+            style={{ background: "var(--muted)", color: "var(--foreground)", border: "1px solid var(--border)", cursor: testingAll ? "wait" : "pointer", fontFamily: "'Outfit', sans-serif", fontSize: 12 }}
+          >
+            {testingAll ? "Testing…" : "Test all models"}
+          </button>
         </div>
-        <div className="space-y-2">
+        <div className="grid gap-2" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(400px, 1fr))" }}>
           {AGENTS.map((agent) => {
             const binding = bindings[agent.id] ?? { providerId: agent.providerId, model: agent.model };
             const provider = providers.find((p) => p.id === binding.providerId);
-            const options = provider?.models ?? [];
-            // A model set before a sync (or typed by hand) may not be in the
-            // catalogue — keep it selectable rather than silently switching.
-            const missing = binding.model && !options.some((m) => m.id === binding.model);
+            const bound = provider?.models.find((m) => m.id === binding.model);
+            const known = bound !== undefined;
+            const duplicated = (modelUse.get(binding.model) ?? 0) > 1;
+            const result = probe[agent.id];
+
+            // The label an agent will actually speak under, so what is chosen
+            // here matches what appears in the transcript.
+            const speaking =
+              bound?.name ??
+              binding.model.split("/").pop()?.replace(/:free$/, "") ??
+              agent.name;
 
             return (
               <div key={agent.id} className="rounded-lg px-3 py-2.5" style={{ background: "var(--muted)" }}>
                 <div className="flex items-center gap-2 mb-2">
                   <span style={{ fontSize: 15 }}>{agent.emoji}</span>
-                  <span className="text-base font-medium" style={{ color: agent.color, fontFamily: "'Outfit', sans-serif" }}>{agent.name}</span>
+                  <span className="text-base font-medium" style={{ color: agent.color, fontFamily: "'Outfit', sans-serif" }}>
+                    {speaking}
+                  </span>
+                  <span className="text-sm truncate" style={{ color: "var(--muted-foreground)", fontFamily: "'Outfit', sans-serif", fontSize: 12 }}>
+                    · {agent.tagline}
+                  </span>
                 </div>
                 <div className="flex flex-wrap gap-2">
                   <select
                     value={binding.providerId}
-                    onChange={(e) => rebind(agent.id, { providerId: e.target.value })}
+                    onChange={(e) => void rebindProvider(agent.id, e.target.value)}
                     className="rounded-lg px-2 py-1.5 text-sm outline-none"
                     style={{ background: "var(--background)", border: "1px solid var(--border)", color: "var(--foreground)", fontFamily: "'Outfit', sans-serif" }}
                   >
@@ -560,19 +970,50 @@ function ModelsTab() {
                       <option key={p.id} value={p.id}>{p.name}</option>
                     ))}
                   </select>
-                  <select
+                  <ModelPicker
+                    provider={provider}
                     value={binding.model}
-                    onChange={(e) => rebind(agent.id, { model: e.target.value })}
-                    className="flex-1 min-w-0 rounded-lg px-2 py-1.5 text-sm outline-none"
-                    style={{ background: "var(--background)", border: "1px solid var(--border)", color: "var(--foreground)", fontFamily: "'JetBrains Mono', monospace", fontSize: 12 }}
+                    color={agent.color}
+                    onChange={(modelId) => void rebind(agent.id, { model: modelId })}
+                  />
+                  <button
+                    onClick={() => void runProbe(agent.id, provider, binding.model)}
+                    disabled={!provider || !binding.model || result?.state === "testing"}
+                    title="Send this model a one-word prompt and report what happens"
+                    className="rounded-lg px-2.5 py-1.5 text-sm font-medium flex-shrink-0"
+                    style={{
+                      background: "var(--background)",
+                      color: "var(--muted-foreground)",
+                      border: "1px solid var(--border)",
+                      cursor: result?.state === "testing" ? "wait" : "pointer",
+                      fontFamily: "'Outfit', sans-serif",
+                      fontSize: 12,
+                    }}
                   >
-                    {missing && <option value={binding.model}>{binding.model} (not in catalogue)</option>}
-                    {options.map((m) => (
-                      <option key={m.id} value={m.id}>{m.id}</option>
-                    ))}
-                    {options.length === 0 && !missing && <option value="">No models — sync the provider below</option>}
-                  </select>
+                    {result?.state === "testing" ? "Testing…" : "Test"}
+                  </button>
                 </div>
+
+                {provider && !provider.hasKey && !provider.hasServerKey && (
+                  <Hint bad>No API key for {provider.name} — add one in Settings › Providers.</Hint>
+                )}
+                {provider && !provider.isEnabled && (
+                  <Hint bad>{provider.name} is switched off in Settings › Providers.</Hint>
+                )}
+                {!binding.model && <Hint bad>Pick a model, or this agent cannot take a turn.</Hint>}
+                {binding.model && !known && provider && provider.models.length > 0 && (
+                  <Hint bad>Not in {provider.name}&apos;s catalogue — sync below, or pick another.</Hint>
+                )}
+                {bound?.isGated && (
+                  <Hint bad>
+                    {provider?.name} lists this model but will refuse it until it is enabled for your
+                    organisation — Mistral&apos;s Labs models are toggled at admin.mistral.ai. Pick another
+                    unless you have done that.
+                  </Hint>
+                )}
+                {duplicated && <Hint>Another agent uses this model, so both speak under the same name.</Hint>}
+                {result?.state === "ok" && <Hint>✓ Works — {result.text}</Hint>}
+                {result?.state === "fail" && <Hint bad>✕ {result.text}</Hint>}
               </div>
             );
           })}
@@ -584,46 +1025,73 @@ function ModelsTab() {
         Provider Catalogues
       </div>
       <div className="space-y-5">
-        {providers.map((p) => (
-          <div key={p.id}>
-            <div className="flex items-center gap-2 mb-2">
-              <span style={{ fontSize: 15 }}>{p.icon}</span>
-              <span className="text-sm font-semibold" style={{ color: p.color, fontFamily: "'JetBrains Mono', monospace" }}>{p.name}</span>
-              <button
-                onClick={() => syncModels(p)}
-                disabled={syncing[p.id]}
-                className="ml-auto rounded-lg px-2.5 py-1 text-sm font-medium"
-                style={{ background: p.color + "22", color: p.color, border: `1px solid ${p.color}40`, cursor: syncing[p.id] ? "wait" : "pointer", fontFamily: "'Outfit', sans-serif", fontSize: 12 }}
-              >
-                {syncing[p.id] ? "Syncing…" : "Sync from API"}
-              </button>
-            </div>
-            {syncNote[p.id] && (
-              <div className="pl-5 mb-2 text-sm" style={{ color: "var(--muted-foreground)", fontFamily: "'JetBrains Mono', monospace", fontSize: 11 }}>
-                {syncNote[p.id]}
+        {providers.map((p) => {
+          const note = syncNote[p.id];
+          const enabledCount = p.models.filter((m) => m.isEnabled).length;
+          return (
+            <div key={p.id}>
+              <div className="flex items-center gap-2 mb-2">
+                <span style={{ fontSize: 15 }}>{p.icon}</span>
+                <span className="text-sm font-semibold" style={{ color: p.color, fontFamily: "'JetBrains Mono', monospace" }}>{p.name}</span>
+                <span style={{ color: "var(--muted-foreground)", fontFamily: "'JetBrains Mono', monospace", fontSize: 11 }}>
+                  {p.models.length} listed · {enabledCount} on
+                </span>
+                {!p.hasKey && !p.hasServerKey && <Tag text="no key" color="#f43f5e" />}
+                <button
+                  onClick={() => void syncModels(p)}
+                  disabled={syncing[p.id]}
+                  className="ml-auto rounded-lg px-2.5 py-1 text-sm font-medium"
+                  style={{ background: p.color + "22", color: p.color, border: `1px solid ${p.color}40`, cursor: syncing[p.id] ? "wait" : "pointer", fontFamily: "'Outfit', sans-serif", fontSize: 12 }}
+                >
+                  {syncing[p.id] ? "Syncing…" : "Sync from API"}
+                </button>
               </div>
-            )}
-            <div className="space-y-1.5 pl-5">
-              {p.models.length === 0 && (
-                <div className="text-sm" style={{ color: "var(--muted-foreground)", fontFamily: "'Outfit', sans-serif" }}>
-                  No models listed yet — add an API key, then sync.
+              {note?.text && (
+                <div
+                  className="pl-5 mb-2 text-sm"
+                  style={{ color: note.bad ? "#f43f5e" : "var(--muted-foreground)", fontFamily: "'JetBrains Mono', monospace", fontSize: 11 }}
+                >
+                  {note.text}
                 </div>
               )}
-              {p.models.map((m) => (
-                <div key={m.id} className="flex items-center justify-between gap-3 rounded-lg px-3 py-2" style={{ background: "var(--muted)" }}>
-                  <div className="min-w-0">
-                    <div className="text-base truncate" style={{ color: "var(--foreground)", fontFamily: "'Outfit', sans-serif" }}>{m.name}</div>
-                    <div className="text-sm truncate" style={{ color: "var(--muted-foreground)", fontFamily: "'JetBrains Mono', monospace", fontSize: 11 }}>
-                      {m.contextWindow > 0 ? `${(m.contextWindow / 1000).toFixed(0)}k ctx · ` : ""}{m.id}
-                    </div>
+              <div className="grid gap-1.5 pl-5" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(320px, 1fr))" }}>
+                {p.models.length === 0 && (
+                  <div className="text-sm" style={{ gridColumn: "1 / -1", color: "var(--muted-foreground)", fontFamily: "'Outfit', sans-serif" }}>
+                    No models listed yet — add an API key, then sync.
                   </div>
-                  <Toggle value={m.isEnabled} onChange={() => toggleModel(p.id, m.id)} color={p.color} />
-                </div>
-              ))}
+                )}
+                {p.models.map((m) => (
+                  <div key={m.id} className="flex items-center justify-between gap-3 rounded-lg px-3 py-2" style={{ background: "var(--muted)" }}>
+                    <div className="min-w-0">
+                      <div className="text-base truncate flex items-center gap-2" style={{ color: "var(--foreground)", fontFamily: "'Outfit', sans-serif" }}>
+                        <span className="truncate">{m.name}</span>
+                        {m.isFree && <Tag text="free" color="#10b981" />}
+                        {m.isGated && <Tag text="needs opt-in" color="#f43f5e" />}
+                        {m.isReasoning && <Tag text="reasons" color="#f59e0b" />}
+                      </div>
+                      <div className="text-sm truncate" style={{ color: "var(--muted-foreground)", fontFamily: "'JetBrains Mono', monospace", fontSize: 11 }}>
+                        {[formatContext(m.contextWindow), m.id].filter(Boolean).join(" · ")}
+                      </div>
+                    </div>
+                    <Toggle value={m.isEnabled} onChange={() => toggleModel(p, m.id)} color={p.color} />
+                  </div>
+                ))}
+              </div>
             </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
+    </div>
+  );
+}
+
+function Hint({ children, bad }: { children: React.ReactNode; bad?: boolean }) {
+  return (
+    <div
+      className="mt-1.5 text-sm"
+      style={{ color: bad ? "#f43f5e" : "var(--muted-foreground)", fontFamily: "'JetBrains Mono', monospace", fontSize: 11 }}
+    >
+      {children}
     </div>
   );
 }
