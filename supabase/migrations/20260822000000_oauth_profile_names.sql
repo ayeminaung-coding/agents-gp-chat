@@ -17,12 +17,13 @@ begin
   insert into public.profiles (id, name, avatar)
   values (
     new.id,
+    -- Every term is wrapped in nullif: coalesce only skips NULL, and an empty
+    -- string would win it and produce a blank name. GitHub really does send
+    -- '' for an account with no display name set, so this is not theoretical.
     coalesce(
-      new.raw_user_meta_data ->> 'name',       -- password sign-up, and Google
-      new.raw_user_meta_data ->> 'full_name',  -- Google, when 'name' is absent
-      new.raw_user_meta_data ->> 'user_name',  -- GitHub handle
-      -- nullif, because split_part returns '' (which would win the coalesce)
-      -- for an address that somehow has no local part.
+      nullif(new.raw_user_meta_data ->> 'name', ''),       -- password sign-up, and Google
+      nullif(new.raw_user_meta_data ->> 'full_name', ''),  -- Google, when 'name' is absent
+      nullif(new.raw_user_meta_data ->> 'user_name', ''),  -- GitHub handle
       nullif(split_part(new.email, '@', 1), ''),
       'Member'
     ),
