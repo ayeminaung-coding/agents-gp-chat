@@ -66,6 +66,7 @@ export default function AuthModal({ onSuccess }: AuthModalProps) {
   // synchronously — otherwise a following Enter press submits the same code twice.
   const verifyingRef = useRef(false);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const mountedRef = useRef(true);
 
   const busy = loading || oauthLoading !== null;
 
@@ -95,6 +96,26 @@ export default function AuthModal({ onSuccess }: AuthModalProps) {
   useEffect(() => {
     if (cooldown === 0) stopCooldown();
   }, [cooldown, stopCooldown]);
+
+  // Set on every mount, not just the first, so StrictMode's mount/unmount/mount
+  // in development does not leave this stuck false for the real mount.
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+
+  // Leaving for an OAuth provider and pressing Back restores this page from the
+  // bfcache with `oauthLoading` still set, which would leave every button — the
+  // email submit included, via `busy` — disabled until a manual refresh. A
+  // bfcache restore is exactly `pageshow` with `persisted: true`.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handleRestore = (event: PageTransitionEvent) => {
+      if (event.persisted) setOauthLoading(null);
+    };
+    window.addEventListener("pageshow", handleRestore);
+    return () => window.removeEventListener("pageshow", handleRestore);
+  }, []);
 
   // An OAuth round trip that failed comes back as ?auth_error=… from the
   // callback route. Show it once, then scrub it so a refresh does not replay it.
@@ -191,11 +212,16 @@ export default function AuthModal({ onSuccess }: AuthModalProps) {
     setResending(true);
     try {
       const res = await resendSignupOtp(pendingEmail);
+      // A verify can succeed while this request is still in flight, and
+      // `onSuccess` unmounts the modal. Everything below would then write to a
+      // dead component — and `startCooldown` would create an interval *after*
+      // the cleanup meant to stop it had already run, leaking a ticker forever.
+      if (!mountedRef.current) return;
       if (!res.ok) { setError(res.error); return; }
       setNotice(`A new code is on its way to ${pendingEmail}.`);
       startCooldown();
     } finally {
-      setResending(false);
+      if (mountedRef.current) setResending(false);
     }
   }
 
@@ -206,6 +232,9 @@ export default function AuthModal({ onSuccess }: AuthModalProps) {
     setCode("");
     setError("");
     setNotice("");
+    // Without this the next visit to the verify view paints one frame of the
+    // stale count before `startCooldown` resets it.
+    setCooldown(0);
   }
 
   const errorBox = error ? (
@@ -237,7 +266,7 @@ export default function AuthModal({ onSuccess }: AuthModalProps) {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4"
+      className="fixed inset-0 z-[var(--z-modal)] flex items-center justify-center p-4"
       style={{ background: "rgba(0,0,0,0.85)", backdropFilter: "blur(8px)" }}
     >
       <div
@@ -289,6 +318,9 @@ export default function AuthModal({ onSuccess }: AuthModalProps) {
                   onChange={handleCodeChange}
                   placeholder="000000"
                   autoFocus
+                  // Editing mid-flight would let the displayed code drift away
+                  // from the one actually being verified.
+                  disabled={loading}
                   className="w-full rounded-lg px-3 py-3 outline-none text-center"
                   style={{
                     background: "var(--muted)",
@@ -296,6 +328,7 @@ export default function AuthModal({ onSuccess }: AuthModalProps) {
                     color: "var(--foreground)",
                     fontFamily: "'JetBrains Mono', monospace",
                     fontSize: 26,
+                    opacity: loading ? 0.7 : 1,
                     letterSpacing: "0.4em",
                     // Centred text with trailing letter-spacing sits half a gap
                     // to the left; nudge it back so the digits look centred.
